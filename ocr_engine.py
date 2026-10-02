@@ -1,0 +1,417 @@
+import re
+import numpy as np
+from PIL import Image, ImageEnhance, ImageGrab, ImageOps, ImageDraw
+import mss
+import winocr
+
+class OCREngine:
+    def __init__(self):
+        self.last_text = ""
+
+    def capture_region(self, region):
+        x, y, w, h = region
+        if w <= 10 or h <= 10:
+            return None
+        
+        # Add slight upward margin (up to 35px) to safely capture character nameplates if user selected tight dialogue
+        margin_top = min(35, int(y))
+        grab_x = int(x)
+        grab_y = max(0, int(y) - margin_top)
+        grab_w = int(w)
+        grab_h = int(h) + margin_top
+
+        # 1. Try mss (ultra-fast)
+        try:
+            with mss.mss() as sct:
+                monitor = {"left": grab_x, "top": grab_y, "width": grab_w, "height": grab_h}
+                sct_img = sct.grab(monitor)
+                img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
+                return img
+        except Exception as e1:
+            try:
+                with open("debug.log", "a", encoding="utf-8") as f:
+                    f.write(f"[MSS Error]: {e1}\n")
+            except Exception:
+                pass
+
+        # 2. Fallback to PIL ImageGrab
+        try:
+            bbox = (grab_x, grab_y, grab_x + grab_w, grab_y + grab_h)
+            img = ImageGrab.grab(bbox=bbox, all_screens=True)
+            return img.convert("RGB")
+        except Exception as e2:
+            try:
+                with open("debug.log", "a", encoding="utf-8") as f:
+                    f.write(f"[ImageGrab Error]: {e2}\n")
+            except Exception:
+                pass
+            return None
+
+    def preprocess_for_ocr(self, img):
+        """
+        Enhance readability of text for OCR.
+        """
+        w, h = img.size
+        # Upscale if height is under 260px to make game letters crisp
+        if h < 260:
+            factor = max(2, int(300 / h))
+            img = img.resize((w * factor, h * factor), Image.Resampling.LANCZOS)
+        
+        enhancer = ImageEnhance.Contrast(img)
+        img = enhancer.enhance(1.4)
+        return img
+
+    KNOWN_CHARACTERS = {
+        "ethan", "diana", "baran", "lena", "harold", "evan", "susan", "gareth",
+        "mia", "barney", "isaac", "kiki", "adam", "jo", "ryan", "let", "kapat"
+    }
+
+    COMMON_NON_NAME_WORDS = {
+        "would", "you", "i", "we", "he", "she", "it", "they", "there", "here",
+        "come", "on", "well", "no", "yes", "ice", "and", "why", "how", "what",
+        "is", "are", "was", "were", "do", "did", "have", "has", "had", "can",
+        "could", "will", "this", "that", "the", "my", "your", "our", "their",
+        "for", "with", "about", "just", "very", "please", "some", "time", "try",
+        "bir", "bu", "şu", "o", "ben", "sen", "biz", "siz", "onlar", "evet",
+        "hayır", "tamam", "hadi", "bak", "bakın", "gel", "git", "ne", "nasıl",
+        "neden", "kim", "için", "ile", "ve", "de", "da", "ama", "fakat", "çünkü"
+    }
+
+    @classmethod
+    def normalize_renpy_name(cls, cand):
+        c = cand.lower().strip(".,!?:;'\"")
+        c = re.sub(r'[^a-zA-Z]+', '', c)
+        if not c or len(c) < 2 or len(c) > 15:
+            return ""
+        # Ren'Py gothic/stylized font typo corrections
+        if c.endswith(('than', 'han', 'echan')) or c in ('lhan', 'elhan', 'erhan', 'etham', 'ethdn', 'ethan', 'athan'):
+            return "Ethan"
+        if c.endswith(('diana', 'iana')) or c in ('piana', 'ibiana', 'olana', 'diana', 'djana'):
+            return "Diana"
+        if c.endswith(('baran', 'aran')) or c in ('baran', 'baron', 'batan'):
+            return "Baran"
+        if c.endswith(('lena', 'ena')) or c in ('lena', 'leha', 'lona'):
+            return "Lena"
+        if c.endswith(('harold', 'arold')) or c in ('harold', 'elarld', 'harld'):
+            return "Harold"
+        if c.endswith(('evan', 'xvan')) or c in ('evan', 'exvan', 'efan'):
+            return "Evan"
+
+        # Check against known character dictionary
+        if c in cls.KNOWN_CHARACTERS:
+            return c.capitalize()
+
+        # Reject obvious OCR gibberish (e.g. "Wisihiftiftfo", "Iffisiim", "Ilt")
+        # Must have reasonable vowel ratio and no 3 identical consecutive characters
+        vowels = len(re.findall(r'[aeiouy]', c))
+        if vowels == 0 or (len(c) >= 5 and vowels / len(c) < 0.20):
+            return ""
+        if re.search(r'(.)\1\1', c):
+            return ""
+
+        # Valid name candidate
+        if 3 <= len(c) <= 10 and cand[0].isupper():
+            return c.capitalize()
+        return ""
+
+    def detect_nameplate(self, img):
+        """
+        Specialized detector for visual novel character nameplates.
+        Only runs when colored text (purple, pink, cyan, gold) is detected in the top-left area.
+        Does NOT run plain grayscale on arbitrary movie/video footage.
+        """
+        w, h = img.size
+        if w < 40 or h < 30:
+            return ""
+
+        crop = img.crop((0, 0, min(w, int(w * 0.50)), min(h, int(h * 0.65))))
+        arr = np.array(crop.convert('RGB'), dtype=np.float32)
+        if arr.size == 0:
+            return ""
+
+        gray_mean = arr.mean(axis=2, keepdims=True)
+        color_diff = np.abs(arr - gray_mean).max(axis=2)
+        # Colored letter detection (e.g. purple, pink, cyan, orange, gold)
+        is_colored = (color_diff > 8) | ((arr[:,:,2] - arr[:,:,0] > 4) & (arr[:,:,2] - arr[:,:,1] > 4))
+        is_text_color = is_colored & (arr.mean(axis=2) < 175) & (arr.mean(axis=2) > 40)
+
+        # Require a solid cluster of colored pixels to avoid false triggers on video footage
+        if is_text_color.sum() < 35:
+            return ""
+
+        mask = np.full(arr.shape[:2], 255, dtype=np.uint8)
+        mask[is_text_color] = 0
+        im_col = Image.fromarray(mask)
+        up = im_col.resize((im_col.width * 3, im_col.height * 3), Image.Resampling.LANCZOS)
+        padded = ImageOps.expand(up, border=35, fill=255)
+        d = ImageDraw.Draw(padded)
+        d.text((padded.width - 25, padded.height // 2 - 10), ":", fill=0)
+
+        try:
+            res = winocr.recognize_pil_sync(padded, 'en')
+            t = res.get('text', '').replace(':', '').strip()
+            words = [w.strip(".,!?:;'\"") for w in t.split() if len(w.strip(".,!?:;'\"")) >= 2]
+            if words:
+                norm = self.normalize_renpy_name(words[0])
+                if norm:
+                    return norm
+        except Exception:
+            pass
+
+        return ""
+
+    @staticmethod
+    def clean_video_player_ui_noise(text):
+        if not text:
+            return ""
+        # Strip player timecodes e.g. 28:46 / 1:58:44 or 00:15 / 02:30 or 28:46
+        cleaned = re.sub(r'\b\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?\s*(?:[\/\-\|\\]\s*\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?)?\b', '', text)
+        
+        # Strip player UI button keywords (e.g. Türkçe Dublaj, Türkçe Altyazılı, Orijinal (Altyazısız), Trkge:, Trkçe:)
+        patterns = [
+            r'^\s*Trk[gcç]e\s*[:：]?\s*',
+            r'\bTrk[gcç]e\b\s*[:：]?',
+            r'\[?\b(?:Türkçe|Turkce|Trkge|Trkçe)\s*(?:Altyazı(?:lı)?|Altyazi(?:li)?|Dublaj)?\b\]?\s*[:：]?',
+            r'\[?\b(?:Orijinal|Orijınal|Orjinal)\s*(?:\(?\s*Altyazısız\s*\)?|\(?\s*Altyazisiz\s*\)?)\b\]?',
+            r'\(?\b(?:Altyazısız|Altyazisiz)\b\)?',
+            r'\(?\b(?:Altyazılı|Altyazili|Altyazı|Altyazi)\b\)?',
+            r'\(?\b(?:Dublajlı|Dublajli|Dublaj)\b\)?',
+            r'\b(?:10|15|30)\s*(?:sn|s|sec)?\b',
+            r'\[?\b(?:CC|HD|HQ|1080p|720p|4K)\b\]?',
+            r'\[?\b(?:Bölüm|Sezon)\s*\d*\b\]?'
+        ]
+        for p in patterns:
+            cleaned = re.sub(p, '', cleaned, flags=re.IGNORECASE)
+        
+        # Strip empty brackets and remaining noise
+        cleaned = re.sub(r'\[\s*\]|\(\s*\)', '', cleaned)
+        cleaned = re.sub(r'[\/\\\|\_]+', ' ', cleaned)
+        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        return cleaned
+
+    @classmethod
+    def is_player_control_line(cls, text):
+        if not text:
+            return True
+        t = text.strip()
+        # Pure timecodes / seek controls e.g. "20:26 / 1:57:46", ".10: 20.229 If.9-.e", "08:42"
+        if re.match(r'^(?:[\d\:\.\-\s\/\\\|]+|If\.[^\s]*|\.?10|\.?15|\.?30)+$', t):
+            return True
+        # Timecode present and fewer than 4 letters
+        letters = re.findall(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]', t)
+        if len(letters) < 4 and re.search(r'\d{1,2}[:\.]\d{2}', t):
+            return True
+
+        # Check against clean_video_player_ui_noise
+        cleaned = cls.clean_video_player_ui_noise(t)
+        chars_only = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9]', '', cleaned)
+        if len(chars_only) < 3:
+            return True
+
+        # Known player control button labels
+        lower = t.lower().strip(" .,!?:;'\"")
+        ui_keywords = [
+            "click to download", "1080p", "720p", "480p", "360p", "fullscreen",
+            "türkçe altyazılı", "türkçe altyazı", "turkce altyazili", "turkce altyazi",
+            "türkçe dublaj", "turkce dublaj", "orijinal (altyazısız)", "orijinal altyazısız",
+            "orjinal altyazisiz", "altyazısız", "altyazisiz", "ses ve altyazı", "seslendirme",
+            "oynat", "duraklat", "tam ekran", "bölüm listesi", "sonraki bölüm"
+        ]
+        if any(lower == kw or lower.startswith(kw) for kw in ui_keywords):
+            return True
+        return False
+
+    @staticmethod
+    def fix_turkish_ocr_typos(text):
+        if not text:
+            return ""
+        # Common OCR misrecognitions on Turkish subtitle characters
+        replaces = [
+            ("ä", "ğ"),
+            ("Ä", "Ğ"),
+            ("ð", "ğ"),
+            ("Ð", "Ğ"),
+            ("þ", "ş"),
+            ("Þ", "Ş"),
+            ("ý", "ı"),
+            ("Ý", "İ"),
+            ("ß", "ss"),
+        ]
+        for old, new in replaces:
+            text = text.replace(old, new)
+        return text
+
+    def clean_dialogue_text(self, text, lang="en"):
+        if not text:
+            return ""
+
+        # Filter out web video player control overlays (e.g. Türkçe Dublaj, Türkçe Altyazılı)
+        text = self.clean_video_player_ui_noise(text)
+        if not text or self.is_player_control_line(text):
+            return ""
+
+        if lang.startswith("tr"):
+            text = self.fix_turkish_ocr_typos(text)
+
+        # Collapse multiple spaces
+        text = " ".join(text.split()).strip()
+
+        # 1. Strip leading seek / player buttons: e.g. ".10: ", "10: ", "10 ", ".10 "
+        text = re.sub(r'^(?:[\[\(\{]?\s*(?:\.?10|\.?15|\.?30|[0-9]{1,2})\s*[\]\)\}]?\s*[:：\.\•\-\_\|]+\s*)+', '', text)
+        text = re.sub(r'^[0-9]{1,2}\s*[:：]\s*', '', text)
+
+        # 2. Strip leading timecode noise e.g. ".10: 20.229 If.9-.e Idon't..."
+        text = re.sub(r'^(?:[\d\:\.\-\s\/\\\|]+|If\.[^\s]*|\.10[:\s]*)+', '', text)
+
+        # 3. Strip trailing timecode and control bar artifacts e.g. "20:27 1 1:57:\"", "20.249 If.9-.e .10", "20:26 / 1:57:46"
+        text = re.sub(r'\s*\b\d{1,2}[\:\.]\d{2,3}(?:\s*[\/\\\|1lI]\s*\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?)?.*$', '', text)
+        text = re.sub(r'\s*\b\d{1,2}[\:\.]\d{2,3}.*$', '', text)
+        text = re.sub(r'\s*(?:If\.[^\s]*|[\.0-9\:\-\s\/\\\|]+)$', '', text)
+
+        # Clean stray bullet points, unicode decorations and OCR bullets
+        text = re.sub(r'[•▪▫◆◇●○*~`#^<>{}\[\]\(\)\|\\\/_+=—–―]+', ' ', text)
+
+        # Fix intra-word hyphens from OCR e.g. and-lemoh -> and lemoh, the-home -> the home, for -me -> for me
+        text = re.sub(r'(\b[a-zA-ZçğıöşüÇĞİÖŞÜ]+)-([a-zA-ZçğıöşüÇĞİÖŞÜ]+\b)', r'\1 \2', text)
+        text = re.sub(r'\s*-\s*', ' ', text)
+
+        # Strip trailing em-dashes, hyphens, colons from end of words/dialogue (e.g. "wee—" -> "wee", "today—" -> "today")
+        text = re.sub(r'[—–―\-\:\;\,\.\s]+$', '', text)
+
+        # 4. Reject strings with barely any alphabet letters (pure numbers, symbols, stray characters)
+        letters = re.findall(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]', text)
+        if len(letters) < 3:
+            return ""
+
+        # Reject single-word OCR garbage fragments (e.g. 'fuony', 'itd', 'K', 'y,gry')
+        words = text.split()
+        if len(words) == 1:
+            w_clean = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ]+', '', words[0]).lower()
+            if len(w_clean) < 4 and w_clean not in {"yes", "no", "ok", "hi", "hey", "bye", "who", "why", "how", "what"}:
+                return ""
+
+        # 5. Reject video player buttons / UI labels that might get captured
+        lower_clean = text.lower().strip(" .,!?:;'\"")
+        ui_keywords = [
+            "click to download", "download", "1080p", "720p", "480p", "360p",
+            "fullscreen", "settings", "playback speed", "quality", "auto",
+            "subscribe", "pip", "picture-in-picture", "volume", "mute",
+            "bestjavporn", "stream tape", "doodstream", "mixdrop", "filelions"
+        ]
+        if any(lower_clean == kw or lower_clean.startswith(kw) for kw in ui_keywords):
+            return ""
+
+        # Fix common OCR misrecognitions at start of English dialogue (e.g. "30h;" or "3Oh," -> "Oh,")
+        text = re.sub(r':\s*30h\b', ': Oh', text, flags=re.IGNORECASE)
+        text = re.sub(r':\s*3Oh\b', ': Oh', text)
+        text = re.sub(r':\s*[0-9]+(?=[A-Za-z])', ': ', text)
+
+        # Remove OCR tokens fusing numbers with letters (e.g. '19GalY', 'm19galy')
+        cleaned_tokens = []
+        for tok in text.split():
+            if re.search(r'[a-zA-Z]', tok) and re.search(r'\d', tok):
+                continue
+            cleaned_tokens.append(tok)
+        text = " ".join(cleaned_tokens).strip()
+
+        # If text contains a speaker colon e.g. "Diana: ..."
+        if ":" in text:
+            m = re.match(r'^([A-Za-zçğıöşüÇĞİÖŞÜ0-9_\s]{2,20})\s*:\s*(.*)$', text, re.DOTALL)
+            if m:
+                spk = m.group(1).strip()
+                body = m.group(2).strip()
+
+                # Strip duplicate mentions of the speaker name or decorations at the start of body
+                spk_re = re.escape(spk)
+                body = re.sub(r'^(?:[Iil\•\.\s\:\-\_]*\b' + spk_re + r'\b[\s\:\.\•\-\_]*)+', '', body, flags=re.IGNORECASE).strip()
+                body = re.sub(r'^[:：\s\.\•\-\_]+', '', body).strip()
+
+                # Reconstruct cleaned text
+                text = f"{spk}: {body}" if body else spk
+
+        # Check if the dialogue body is empty or just the speaker's own name repeated
+        if ":" in text:
+            spk, body = text.split(":", 1)
+            body_clean = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+', '', body).strip().lower()
+            spk_clean = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+', '', spk).strip().lower()
+            if not body_clean or body_clean == spk_clean or len(body_clean) <= 1:
+                return ""
+        else:
+            clean_word = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9]+', '', text).strip()
+            if len(clean_word.split()) == 1 and len(clean_word) <= 12 and clean_word.istitle():
+                return ""
+
+        return text.strip()
+
+    def extract_text(self, img, lang="en", is_dubbing=False):
+        """
+        Extract text from PIL Image using Windows native OCR (Synchronous & fast).
+        """
+        if img is None:
+            return ""
+
+        prep = self.preprocess_for_ocr(img)
+
+        try:
+            res = winocr.recognize_pil_sync(prep, lang)
+            if isinstance(res, dict):
+                lines_data = res.get("lines", [])
+                # Filter out any player control lines (timecode, seek buttons) from lines_data
+                valid_line_objs = [l for l in lines_data if l.get("text", "").strip() and not self.is_player_control_line(l.get("text", ""))]
+                if valid_line_objs and len(valid_line_objs) >= 2:
+                    # In film/dizi dubbing mode, multiple lines are dialogue wraps or multi-speaker turns; NEVER insert colons!
+                    if is_dubbing:
+                        raw_text = " ".join([l.get("text", "").strip() for l in valid_line_objs])
+                    else:
+                        # Visual novel character nameplate check: must be a proper name, not regular dialogue!
+                        line1 = valid_line_objs[0].get("text", "").strip()
+                        words1 = line1.split()
+                        is_likely_nameplate = (
+                            1 <= len(words1) <= 2
+                            and len(line1) <= 20
+                            and words1[0][0].isupper()
+                            and not line1.startswith(('-', '—', '--', '–'))
+                            and not line1.endswith(('.', '!', '?', ','))
+                            and not any(re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ]+', '', w).lower() in self.COMMON_NON_NAME_WORDS for w in words1)
+                        )
+                        if is_likely_nameplate:
+                            norm_line1 = re.sub(r'[^a-zA-Z0-9]+', '', line1).lower()
+                            filtered_dlg = []
+                            for l in valid_line_objs[1:]:
+                                lt = l.get("text", "").strip()
+                                if not lt:
+                                    continue
+                                norm_lt = re.sub(r'[^a-zA-Z0-9]+', '', lt).lower()
+                                if norm_lt == norm_line1 or (len(norm_lt) <= len(norm_line1) + 2 and norm_line1 in norm_lt):
+                                    continue
+                                filtered_dlg.append(lt)
+                            line2 = " ".join(filtered_dlg)
+                            raw_text = f"{line1}: {line2}" if line2 else line1
+                        else:
+                            raw_text = " ".join([l.get("text", "").strip() for l in valid_line_objs])
+                elif valid_line_objs:
+                    raw_text = valid_line_objs[0].get("text", "").strip()
+                else:
+                    raw_text = ""
+            else:
+                raw_text = getattr(res, "text", str(res))
+
+            # Clean up whitespace
+            cleaned = " ".join(raw_text.split()).strip()
+
+            # If no character nameplate was found in main pass and NOT in dubbing mode, check nameplate detector!
+            if not is_dubbing:
+                has_speaker = bool(re.match(r'^[A-Za-zçğıöşüÇĞİÖŞÜ0-9\s]{2,18}\s*:', cleaned))
+                if not has_speaker and cleaned:
+                    name = self.detect_nameplate(img)
+                    if name:
+                        if cleaned.lower().startswith(name.lower()):
+                            cleaned = re.sub(r'^' + re.escape(name) + r'[\s\:\.\•\-]*', f'{name}: ', cleaned, flags=re.IGNORECASE)
+                        else:
+                            clean_dlg = re.sub(r'^[\:\_\.\-\s]+', '', cleaned)
+                            cleaned = f"{name}: {clean_dlg}"
+
+            return self.clean_dialogue_text(cleaned, lang=lang)
+        except Exception as e:
+            print(f"[OCR Error]: {e}")
+            return ""

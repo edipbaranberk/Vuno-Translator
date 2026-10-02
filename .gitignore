@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+ENV/
+
+# Secrets & Private Config (API keys etc.)
+config.json
+
+# Audio & Temporary Cache
+cache/
+*.wav
+*.mp3
+*.ogg
+
+# Logs & Temporary Screenshot Crops
+*.log
+debug.log
+crop_*.png
+
+# Large Model Weights (automatically downloaded on-demand by application)
+models/
+*.onnx
+*.bin
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
