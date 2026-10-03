@@ -1,49 +1,64 @@
-# ✦ Vuno Çeviri (2026 Canlı Ekran Çevirmeni & Çoklu Dublaj)
+# Vuno Çeviri
 
-Özellikle **Ren'Py görsel romanları**, yetişkin diyaloglu oyunlar ve videolar için tasarlanmış; ekrandaki diyalog alanını seçerek anlık olarak Türkçe'ye çeviren ve **karakterlere göre farklı yapay zeka sesleriyle dublaj yapan** canlı çevirmen.
+Oyunlar, görsel romanlar ve videolardaki metinleri ekrandan algılayarak anlık olarak farklı dillere çeviren masaüstü çeviri aracı.
 
----
+Çevrilen metinleri ekranda altyazı olarak gösterir. İstersen karakterlere farklı yapay zekâ sesleri atayarak diyalogları Türkçe seslendirebilirsin.
 
-## 🔥 Yeni Eklenen Özellikler
+## Özellikler
 
-1. **🎭 Karakter Bazlı Seslendirme (Otomatik Dublaj Masası):**
-   * Oyundaki diyalogları konuşan karaktere göre otomatik ayırır:
-     * **Mia** konuştuğunda 👩 **Emel (Kadın Sesi)** seslendirir.
-     * **Barney / Isaac** konuştuğunda 👨 **Ahmet (Erkek Sesi)** seslendirir.
-   * "Mia iki nokta üst üste" demez; doğrudan karakterin ağzından çıkan repliği dublaj gibi oynatır.
-   * **🎭 Dublaj Masası** butonuna tıklayarak istediğin karakterin sesini değiştirebilir veya yeni karakter ekleyebilirsin.
-   * Oyunda yeni bir karakter konuştuğunda otomatik olarak listeye kaydedilir.
+### Karakter bazlı seslendirme
 
-2. **🧹 Hayalet Metin ve Donma Koruması:**
-   * "Canlı Çeviriyi Durdur" dediğinde arka plandaki tüm işlemler ve ekrandaki altyazı **milisaniyeler içinde tamamen silinir ve gizlenir**. Kod editörünün veya masaüstünün üzerinde asılı yazı kalmaz.
-   * Ekrana sağ tıklayarak da altyazıyı anında gizleyebilirsin.
+Vuno Çeviri, diyaloglarda geçen karakter isimlerini algılayarak karakterleri ayrı ayrı takip eder.
 
-3. **🔞 Sansürsüz 18+ Yetişkin Modu:**
-   * Cinsel konuşmaları, inlemeleri, tutkulu sahneleri ve argoyu yumuşatmadan, en doğal ve cesur Türkçe ile çevirir.
+Örneğin:
 
-4. **📜 Konuşma Geçmişi (Dialogue Backlog - `F10`):**
-   * Hızlı tıklayıp kaçırdığın tüm diyalogları sırayla saklar. `F10` ile geçmişi açıp arama yapabilir veya panoya kopyalayabilirsin.
+* Mia → Kadın sesi
+* Barney → Erkek sesi
+* Isaac → Erkek sesi
 
-5. **🎬 Film Altyazısı Tasarımı (Sinema Modu):**
-   * %100 transparan arka plan ve 8 yönlü siyah konturlu sinema sarısı yazı.
+**Dublaj Ayarları** üzerinden her karakter için farklı bir ses seçebilir veya yeni karakter ekleyebilirsin. Yeni karakterler konuştuğunda listeye otomatik olarak eklenir.
 
----
+### Canlı ekran çevirisi
 
-## ⌨️ Kısayol Tuşları
+Çevrilecek diyalog alanını bir kez seçtikten sonra Vuno Çeviri bu bölgedeki metinleri takip ederek Türkçeye çevirir.
 
-* **`F8`**: Ekranda çevrilecek diyalog alanını seç (Kare içine al).
-* **`F9`**: Seçili alanı tek seferlik anında çevir.
-* **`F10`**: Konuşma Geçmişini (Backlog) aç / kapat.
-* **`Sağ Tık (Altyazıya)`**: Altyazıyı anında ekrandan gizle.
-* **`ESC`**: Bölge seçimini iptal et.
+İstersen canlı çeviriyi kapatıp yalnızca seçtiğin bölgeyi tek seferlik çevirebilirsin.
 
----
+### Altyazıyı hızlıca gizleme
 
-## 🛠️ Nasıl Çalıştırılır?
+Canlı çeviriyi durdurduğunda oluşturulan altyazı ekrandan kaldırılır.
 
-1. Klasördeki **`run.bat`** dosyasına çift tıklayın:
-   ```bash
-   python main.py
-   ```
-2. **"Bölgeyi Kareye Al (F8)"** ile diyalog alanını seçin.
-3. **"▶ Canlı Çeviriyi Başlat"** deyin ve arkana yaslan!
+Ayrıca altyazının üzerine sağ tıklayarak gösterimi anında kapatabilirsin.
+
+### 18+ içerik desteği
+
+Yetişkin içerikli oyun ve diyaloglarda çeviriyi gereksiz şekilde yumuşatmadan, metnin anlamını ve konuşma tarzını koruyacak şekilde Türkçeye aktarmayı hedefler.
+
+### Konuşma geçmişi
+
+Kaçırdığın diyaloglar **F10** ile açılan geçmiş bölümünde tutulur.
+
+Geçmiş içinde arama yapabilir ve metinleri panoya kopyalayabilirsin.
+
+### Sinema tipi altyazı
+
+Çeviri metinleri şeffaf arka plan üzerinde, okunabilirliği artırmak için konturlu altyazı biçiminde gösterilir.
+
+## Kısayollar
+
+* **F8:** Çevrilecek ekran bölgesini seç
+* **F9:** Seçili bölgeyi tek seferlik çevir
+* **F10:** Konuşma geçmişini aç / kapat
+* **Sağ tık:** Altyazıyı gizle
+* **ESC:** Bölge seçimini iptal et
+
+## Kullanım
+
+1. Klasördeki `run.bat` dosyasını çalıştır.
+2. **F8** ile oyundaki diyalog alanını seç.
+3. Canlı çeviriyi başlat.
+4. İstersen karakterlere farklı sesler atayarak Türkçe dublajı etkinleştir.
+
+```bash
+python main.py
+```
