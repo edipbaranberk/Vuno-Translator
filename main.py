@@ -155,9 +155,9 @@ class VunoApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Vuno Çeviri - Görsel Alan & Canlı Ekran Çevirmeni")
-        self.root.geometry("560x540")
+        self.root.geometry("640x580")
         self.root.configure(bg="#0f111a")
-        self.root.minsize(520, 500)
+        self.root.minsize(600, 520)
         self.root.attributes("-topmost", True)
 
         # Config & Engines
@@ -325,160 +325,113 @@ class VunoApp:
         self.main_card = tk.Frame(self.root, bg=t["bg_win"])
         self.main_card.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
 
-        # 1. Region Selection Bar
-        self.reg_frame = tk.LabelFrame(
-            self.main_card, text=" 1. Ekran Bölgesi Seçimi ",
-            bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold"),
-            bd=1, relief=tk.SOLID
-        )
-        self.reg_frame.pack(fill=tk.X, pady=(0, 8), padx=2, ipady=3)
+        # 1. Modern Unified Action Card
+        self.action_card = tk.Frame(self.main_card, bg=t["bg_card"], bd=1, relief=tk.SOLID)
+        self.action_card.pack(fill=tk.X, pady=(0, 6), padx=1)
+        self.reg_frame = self.action_card
+        self.action_frame = self.action_card
 
-        self.reg_inner = tk.Frame(self.reg_frame, bg=t["bg_card"])
-        self.reg_inner.pack(fill=tk.X, padx=8, pady=4)
-
-        self.btn_select = tk.Button(
-            self.reg_inner, text="🎯 Bölgeyi Seç (F8)",
-            bg=t["accent"], fg=t["accent_fg"], activebackground=t["accent_hover"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=4,
-            cursor="hand2", command=self.trigger_select_region
-        )
-        self.btn_select.pack(side=tk.LEFT, padx=(0, 4))
-
-        self.btn_lock_win = tk.Button(
-            self.reg_inner, text="🧲 Pencereye Kilitle (F7)",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=4,
-            cursor="hand2", command=self.trigger_select_window
-        )
-        self.btn_lock_win.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.sticky_var = tk.BooleanVar(value=self.config.get("sticky_window", True))
-        self.chk_sticky = tk.Checkbutton(
-            self.reg_inner, text="🧲 Takip Et", variable=self.sticky_var,
-            bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"],
-            activebackground=t["bg_card"], activeforeground=t["accent"],
-            font=("Segoe UI", 8, "bold"), cursor="hand2",
-            command=self.toggle_sticky_mode
-        )
-        self.chk_sticky.pack(side=tk.LEFT, padx=(0, 6))
-
-        self.lbl_region_info = tk.Label(
-            self.reg_inner, text="Bölge henüz seçilmedi",
-            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 8)
-        )
-        self.lbl_region_info.pack(side=tk.LEFT, padx=2)
-
-        self.btn_unlock_win = tk.Button(
-            self.reg_inner, text="🔓",
-            bg=t["danger"], fg="#FFFFFF", activebackground="#dc2626",
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=2,
-            cursor="hand2", command=self.unlock_window
-        )
-
-        # Active Game Profile Badge (Clickable -> Opens Dublaj Masası)
-        cur_prof = self.config.get("active_profile", "A Ren'Py Game")
-        disp_prof = (cur_prof[:14] + "..") if len(cur_prof) > 14 else cur_prof
-        self.btn_profile_badge = tk.Button(
-            self.reg_inner, text=f"🎮 {disp_prof}",
-            bg=t["badge_bg"], fg=t["badge_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=1, relief=tk.SOLID, padx=6, pady=2,
-            cursor="hand2", command=self.open_dubbing_modal
-        )
-        self.btn_profile_badge.pack(side=tk.RIGHT, padx=4)
-
-        # 2. Translation & Dubbing Controls
-        self.action_frame = tk.LabelFrame(
-            self.main_card, text=" 2. Canlı Kontrol & Dublaj ",
-            bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold"),
-            bd=1, relief=tk.SOLID
-        )
-        self.action_frame.pack(fill=tk.X, pady=(0, 8), padx=2, ipady=3)
-
-        self.act_inner = tk.Frame(self.action_frame, bg=t["bg_card"])
-        self.act_inner.pack(fill=tk.X, padx=10, pady=4)
+        # Row 1: Primary Actions (Çeviri, Dublaj, Bölge Seçimi, Takip, Oyun Profili)
+        self.act_row1 = tk.Frame(self.action_card, bg=t["bg_card"])
+        self.act_row1.pack(fill=tk.X, padx=10, pady=(8, 4))
+        self.reg_inner = self.act_row1
 
         self.btn_auto = tk.Button(
-            self.act_inner, text="⚡ Canlı Çeviriyi Başlat",
+            self.act_row1, text="▶ Canlı Çeviriyi Başlat (F8)",
             bg=t["accent"], fg=t["accent_fg"], activebackground=t["accent_hover"],
-            font=("Segoe UI", 10, "bold"), bd=0, padx=10, pady=5,
+            font=("Segoe UI", 9, "bold"), bd=0, padx=12, pady=5,
             cursor="hand2", command=self.toggle_auto_translate
         )
         self.btn_auto.pack(side=tk.LEFT, padx=(0, 6))
 
         self.btn_dubbing_live = tk.Button(
-            self.act_inner, text="🎙️ Dublajı Başlat",
+            self.act_row1, text="🎙️ Sadece Dublaj",
             bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 10, "bold"), bd=0, padx=10, pady=5,
+            font=("Segoe UI", 9, "bold"), bd=0, padx=10, pady=5,
             cursor="hand2", command=self.toggle_live_dubbing
         )
-        self.btn_dubbing_live.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_dubbing_live.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_history = tk.Button(
-            self.act_inner, text="📜 Geçmiş (F10)",
+        self.btn_select = tk.Button(
+            self.act_row1, text="🎯 Bölge Seç (F8)",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
             font=("Segoe UI", 9), bd=0, padx=8, pady=5,
-            cursor="hand2", command=self.open_history
+            cursor="hand2", command=self.trigger_select_region
         )
-        self.btn_history.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_select.pack(side=tk.LEFT, padx=(0, 4))
 
-        # Dubbing Button (Opens character voice cast)
-        self.btn_cast = tk.Button(
-            self.act_inner, text="🎭 Dublaj Masası",
-            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=5,
+        self.btn_lock_win = tk.Button(
+            self.act_row1, text="🧲 Kilitle (F7)",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 9), bd=0, padx=8, pady=5,
+            cursor="hand2", command=self.trigger_select_window
+        )
+        self.btn_lock_win.pack(side=tk.LEFT, padx=(0, 4))
+
+        self.btn_unlock_win = tk.Button(
+            self.act_row1, text="🔓",
+            bg=t["danger"], fg="#FFFFFF", activebackground="#dc2626",
+            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=2,
+            cursor="hand2", command=self.unlock_window
+        )
+
+        self.sticky_var = tk.BooleanVar(value=self.config.get("sticky_window", True))
+        self.chk_sticky = tk.Checkbutton(
+            self.act_row1, text="Takip Et", variable=self.sticky_var,
+            bg=t["bg_card"], fg=t["text_secondary"], selectcolor=t["bg_input"],
+            activebackground=t["bg_card"], activeforeground=t["accent"],
+            font=("Segoe UI", 8), cursor="hand2",
+            command=self.toggle_sticky_mode
+        )
+        self.chk_sticky.pack(side=tk.LEFT, padx=(2, 6))
+
+        # Active Game Profile Badge on far right
+        cur_prof = self.config.get("active_profile", "A Ren'Py Game")
+        disp_prof = (cur_prof[:14] + "..") if len(cur_prof) > 14 else cur_prof
+        self.btn_profile_badge = tk.Button(
+            self.act_row1, text=f"🎮 {disp_prof}",
+            bg=t["badge_bg"], fg=t["badge_fg"], activebackground=t["border"],
+            font=("Segoe UI", 8, "bold"), bd=1, relief=tk.SOLID, padx=8, pady=3,
             cursor="hand2", command=self.open_dubbing_modal
         )
-        self.btn_cast.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_profile_badge.pack(side=tk.RIGHT)
 
-        # Bubble/Visual Translation button (Tek Seferlik / Sayfa Başına Tarama)
-        self.btn_bubble = tk.Button(
-            self.act_inner, text="🖼 Sayfayı Çevir (F9)",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=8, pady=5,
-            cursor="hand2", command=self.trigger_bubble_translate
-        )
-        self.btn_bubble.pack(side=tk.LEFT, padx=(0, 4))
+        # Row 2: Secondary Quick Tools (TTS, Narrator, Language, History, Cast, Font)
+        self.act_row2 = tk.Frame(self.action_card, bg=t["bg_card"])
+        self.act_row2.pack(fill=tk.X, padx=10, pady=(2, 8))
+        self.act_inner = self.act_row2
 
-        self.btn_clear_bubble = tk.Button(
-            self.act_inner, text="🧹 Kapat",
-            bg=t["btn_sec_bg"], fg=t["text_secondary"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=5,
-            cursor="hand2", command=self.clear_bubble_overlay
-        )
-        self.btn_clear_bubble.pack(side=tk.LEFT, padx=(0, 6))
-
-        # TTS Checkbox & Narrator/Protagonist Gender Selector
+        # Left controls
         self.tts_var = tk.BooleanVar(value=self.config.get("tts_enabled", True))
         self.chk_tts = tk.Checkbutton(
-            self.act_inner, text="🔊 Dublaj", variable=self.tts_var,
+            self.act_row2, text="🔊 Dublaj", variable=self.tts_var,
             bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"],
             activebackground=t["bg_card"], activeforeground=t["accent"],
-            font=("Segoe UI", 9, "bold"), cursor="hand2",
+            font=("Segoe UI", 8, "bold"), cursor="hand2",
             command=self.toggle_tts
         )
-        self.chk_tts.pack(side=tk.LEFT)
+        self.chk_tts.pack(side=tk.LEFT, padx=(0, 4))
 
         self.lbl_narrator = tk.Label(
-            self.act_inner, text="👤 Anlatıcı/MC:", bg=t["bg_card"], fg=t["text_secondary"],
-            font=("Segoe UI", 8, "bold")
+            self.act_row2, text="👤", bg=t["bg_card"], fg=t["text_secondary"],
+            font=("Segoe UI", 8)
         )
-        self.lbl_narrator.pack(side=tk.LEFT, padx=(6, 2))
+        self.lbl_narrator.pack(side=tk.LEFT, padx=(2, 2))
 
         cur_v_name = "Erkek" if self.config.get("narrator_gender", "male") == "male" else "Kadın"
         self.quick_voice_var = tk.StringVar(value=cur_v_name)
         self.cb_quick_voice = ttk.Combobox(
-            self.act_inner, textvariable=self.quick_voice_var,
-            values=["Erkek", "Kadın"], state="readonly", width=6
+            self.act_row2, textvariable=self.quick_voice_var,
+            values=["Erkek", "Kadın"], state="readonly", width=5
         )
         self.cb_quick_voice.pack(side=tk.LEFT, padx=(0, 6))
         self.cb_quick_voice.bind("<<ComboboxSelected>>", self.on_quick_voice_change)
 
-        # Target Language Selector
         self.lbl_lang = tk.Label(
-            self.act_inner, text="🌍 Dil:", bg=t["bg_card"], fg=t["text_secondary"],
-            font=("Segoe UI", 8, "bold")
+            self.act_row2, text="🌍", bg=t["bg_card"], fg=t["text_secondary"],
+            font=("Segoe UI", 8)
         )
-        self.lbl_lang.pack(side=tk.LEFT, padx=(4, 2))
+        self.lbl_lang.pack(side=tk.LEFT, padx=(2, 2))
 
         from translator import SUPPORTED_LANGUAGES
         self.lang_display_map = {name: code for code, (name, _) in SUPPORTED_LANGUAGES.items()}
@@ -487,29 +440,21 @@ class VunoApp:
         self.target_lang_var = tk.StringVar(value=self.inv_lang_display_map.get(cur_lang_code, "Türkçe"))
 
         self.cb_target_lang = ttk.Combobox(
-            self.act_inner, textvariable=self.target_lang_var,
+            self.act_row2, textvariable=self.target_lang_var,
             values=[name for code, (name, _) in SUPPORTED_LANGUAGES.items()],
-            state="readonly", width=8
+            state="readonly", width=7
         )
-        self.cb_target_lang.pack(side=tk.LEFT, padx=(0, 6))
+        self.cb_target_lang.pack(side=tk.LEFT, padx=(0, 8))
         self.cb_target_lang.bind("<<ComboboxSelected>>", self.on_target_lang_change)
 
-        self.btn_toggle_overlay = tk.Button(
-            self.act_inner, text="💬 Altyazı: Açık",
-            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=4,
-            cursor="hand2", command=self.toggle_overlay
-        )
-        self.btn_toggle_overlay.pack(side=tk.RIGHT)
-
-        # Quick Font Size Adjuster: A- [size] A+
-        self.font_frame = tk.Frame(self.act_inner, bg=t["bg_card"])
-        self.font_frame.pack(side=tk.RIGHT, padx=6)
+        # Right tools
+        self.font_frame = tk.Frame(self.act_row2, bg=t["bg_card"])
+        self.font_frame.pack(side=tk.RIGHT, padx=(4, 0))
 
         self.btn_font_dec = tk.Button(
-            self.font_frame, text="A-",
+            self.font_frame, text="-",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=3,
+            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=1,
             cursor="hand2", command=lambda: self.adjust_font_size(-2)
         )
         self.btn_font_dec.pack(side=tk.LEFT)
@@ -517,65 +462,112 @@ class VunoApp:
         cur_font = self.config.get("font_size", 18)
         self.lbl_font_size = tk.Label(
             self.font_frame, text=f"{cur_font}px",
-            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 8, "bold"), width=5
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 8, "bold"), width=4
         )
         self.lbl_font_size.pack(side=tk.LEFT, padx=1)
 
         self.btn_font_inc = tk.Button(
-            self.font_frame, text="A+",
+            self.font_frame, text="+",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=3,
+            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=1,
             cursor="hand2", command=lambda: self.adjust_font_size(2)
         )
         self.btn_font_inc.pack(side=tk.LEFT)
 
-        # Real-time Dubbing & Engine Info Strip
+        self.btn_toggle_overlay = tk.Button(
+            self.act_row2, text="💬 Altyazı",
+            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
+            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=2,
+            cursor="hand2", command=self.toggle_overlay
+        )
+        self.btn_toggle_overlay.pack(side=tk.RIGHT, padx=(0, 6))
+
+        self.btn_bubble = tk.Button(
+            self.act_row2, text="🖼 Sayfa (F9)",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 8), bd=0, padx=6, pady=2,
+            cursor="hand2", command=self.trigger_bubble_translate
+        )
+        self.btn_bubble.pack(side=tk.RIGHT, padx=(0, 4))
+
+        self.btn_clear_bubble = tk.Button(
+            self.act_row2, text="🧹",
+            bg=t["btn_sec_bg"], fg=t["text_secondary"], activebackground=t["border"],
+            font=("Segoe UI", 8), bd=0, padx=4, pady=2,
+            cursor="hand2", command=self.clear_bubble_overlay
+        )
+
+        self.btn_history = tk.Button(
+            self.act_row2, text="📜 Geçmiş (F10)",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 8), bd=0, padx=6, pady=2,
+            cursor="hand2", command=self.open_history
+        )
+        self.btn_history.pack(side=tk.RIGHT, padx=(0, 4))
+
+        self.btn_cast = tk.Button(
+            self.act_row2, text="🎭 Dublaj Masası",
+            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
+            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=2,
+            cursor="hand2", command=self.open_dubbing_modal
+        )
+        self.btn_cast.pack(side=tk.RIGHT, padx=(0, 4))
+
+        # 2. Compact Status & Region Strip
         self.dub_info_frame = tk.Frame(self.main_card, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         self.dub_info_frame.pack(fill=tk.X, pady=(0, 6), ipady=3)
-        self.lbl_dub_info = tk.Label(
-            self.dub_info_frame,
-            text="",
-            bg=t["bg_card_sub"], fg=t["accent"], font=("Segoe UI", 8, "bold"),
-            anchor=tk.W, padx=8
-        )
-        self.lbl_dub_info.pack(fill=tk.X)
 
-        # 3. Live Log & Preview Box
+        self.lbl_region_info = tk.Label(
+            self.dub_info_frame, text="📍 Bölge henüz seçilmedi",
+            bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 8)
+        )
+        self.lbl_region_info.pack(side=tk.LEFT, padx=10)
+
+        self.lbl_dub_info = tk.Label(
+            self.dub_info_frame, text="",
+            bg=t["bg_card_sub"], fg=t["accent"], font=("Segoe UI", 8),
+            anchor=tk.E
+        )
+        self.lbl_dub_info.pack(side=tk.RIGHT, padx=10)
+
+        # 3. Modern Dialogue Feed
         self.log_frame = tk.Frame(self.main_card, bg=t["bg_card"], bd=1, relief=tk.SOLID)
-        self.log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        self.log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
 
         self.log_title = tk.Frame(self.log_frame, bg=t["bg_card_sub"])
         self.log_title.pack(fill=tk.X)
+
         self.lbl_log_header = tk.Label(
-            self.log_title, text="Son Okunan ve Çevrilen Diyalog:",
+            self.log_title, text="💬 Canlı Diyalog Akışı",
             bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 8, "bold")
         )
-        self.lbl_log_header.pack(side=tk.LEFT, padx=8, pady=3)
+        self.lbl_log_header.pack(side=tk.LEFT, padx=10, pady=4)
 
         self.btn_clear_hist = tk.Button(
             self.log_title, text="🧹 Geçmişi Sil",
-            bg=t["bg_card_sub"], fg=t["danger"], activebackground=t["border"],
-            bd=0, font=("Segoe UI", 8, "bold"), cursor="hand2", padx=6, pady=2,
+            bg=t["bg_card_sub"], fg=t["text_muted"], activebackground=t["border"],
+            bd=0, font=("Segoe UI", 8), cursor="hand2", padx=6, pady=2,
             command=self.clear_history
         )
         self.btn_clear_hist.pack(side=tk.RIGHT, padx=6)
 
         self.btn_clear_log = tk.Button(
             self.log_title, text="🗑️ Ekranı Temizle",
-            bg=t["bg_card_sub"], fg=t["danger"], activebackground=t["border"],
-            bd=0, font=("Segoe UI", 8, "bold"), cursor="hand2", padx=6, pady=2,
+            bg=t["bg_card_sub"], fg=t["text_muted"], activebackground=t["border"],
+            bd=0, font=("Segoe UI", 8), cursor="hand2", padx=6, pady=2,
             command=self.clear_log_and_overlay
         )
-        self.btn_clear_log.pack(side=tk.RIGHT, padx=4)
+        self.btn_clear_log.pack(side=tk.RIGHT, padx=2)
 
         self.txt_log = tk.Text(
             self.log_frame, bg=t["bg_input"], fg=t["text_primary"],
             insertbackground=t["text_primary"],
-            font=("Segoe UI", 10), wrap=tk.WORD, bd=0,
-            padx=8, pady=6, height=4
+            font=("Segoe UI", 9), wrap=tk.WORD, bd=0,
+            padx=12, pady=8, height=5
         )
         self.txt_log.pack(fill=tk.BOTH, expand=True)
-        self.txt_log.insert(tk.END, "Hazır. 'Bölgeyi Kareye Al' ile oyundaki konuşma alanını seçin.\n")
+        self._setup_log_tags(t)
+        self.txt_log.insert(tk.END, "Hazır. 'Bölge Seç (F8)' ile oyundaki konuşma alanını çerçeveleyin.\n", "meta")
         self.txt_log.config(state=tk.DISABLED)
 
         # 4. Settings & Motor Bar
@@ -641,9 +633,84 @@ class VunoApp:
         )
         self.status_bar.pack(fill=tk.X, side=tk.BOTTOM)
 
-    def log(self, text):
+    def _setup_log_tags(self, t=None):
+        if not hasattr(self, "txt_log") or not self.txt_log.winfo_exists():
+            return
+        t = t or self.get_theme_dict()
+        self.txt_log.tag_configure("spk_female", foreground="#ff69b4", font=("Segoe UI", 9, "bold"))
+        self.txt_log.tag_configure("spk_male", foreground="#38bdf8", font=("Segoe UI", 9, "bold"))
+        self.txt_log.tag_configure("spk_narrator", foreground="#fbbf24", font=("Segoe UI", 9, "bold"))
+        self.txt_log.tag_configure("spk_default", foreground=t.get("accent", "#10b981"), font=("Segoe UI", 9, "bold"))
+        self.txt_log.tag_configure("meta", foreground=t.get("text_muted", "#6e7681"), font=("Segoe UI", 8))
+        self.txt_log.tag_configure("orig_text", foreground=t.get("text_secondary", "#8b949e"), font=("Segoe UI", 8, "italic"))
+        self.txt_log.tag_configure("trans_text", foreground=t.get("text_primary", "#f0f6fc"), font=("Segoe UI", 10, "bold"))
+        self.txt_log.tag_configure("system_msg", foreground=t.get("text_secondary", "#8b949e"), font=("Segoe UI", 8))
+        self.txt_log.tag_configure("card_space", spacing3=6)
+
+    def add_dialogue_entry(self, speaker, orig, translated, engine="Gemini", gender="narrator", is_dub=False):
+        if not hasattr(self, "txt_log") or not self.txt_log.winfo_exists():
+            return
         self.txt_log.config(state=tk.NORMAL)
-        self.txt_log.insert(tk.END, text + "\n")
+
+        # 1. Header: Speaker Name + Gender Icon + Engine Tag
+        gender_emoji = "👩" if gender == "female" else ("👨" if gender == "male" else "👤")
+        tag_name = f"spk_{gender}" if gender in ("female", "male", "narrator") else "spk_default"
+
+        if speaker:
+            self.txt_log.insert(tk.END, f"{speaker} {gender_emoji} ", tag_name)
+        else:
+            self.txt_log.insert(tk.END, f"Diyalog {gender_emoji} ", tag_name)
+
+        engine_label = f"• {engine}\n" if engine else "\n"
+        self.txt_log.insert(tk.END, engine_label, "meta")
+
+        # 2. Original line
+        if orig and orig.strip() and not is_dub:
+            clean_orig = orig.strip()
+            self.txt_log.insert(tk.END, f"\"{clean_orig}\"\n", "orig_text")
+
+        # 3. Translated line
+        clean_trans = translated.strip()
+        self.txt_log.insert(tk.END, f"\"{clean_trans}\"\n\n", ("trans_text", "card_space"))
+
+        self.txt_log.see(tk.END)
+        self.txt_log.config(state=tk.DISABLED)
+
+    def log(self, text):
+        if not hasattr(self, "txt_log") or not self.txt_log.winfo_exists():
+            return
+        self.txt_log.config(state=tk.NORMAL)
+        clean_txt = str(text).strip()
+        if not clean_txt or clean_txt == "---" or clean_txt.startswith("---"):
+            self.txt_log.config(state=tk.DISABLED)
+            return
+
+        # Automatically reformat old EN:... TR:... lines into clean cards
+        if "EN:" in clean_txt and any(k in clean_txt for k in ("TR [", "TR:", "[Dublaj]")):
+            lines = [l.strip() for l in clean_txt.splitlines() if l.strip() and l.strip() != "---"]
+            orig_line = ""
+            trans_line = ""
+            eng = "Çeviri"
+            for line in lines:
+                if line.startswith("EN:"):
+                    orig_line = line[3:].strip()
+                elif "TR [" in line:
+                    parts = line.split("]:", 1)
+                    if len(parts) == 2:
+                        eng = parts[0].split("[")[-1].strip()
+                        trans_line = parts[1].strip()
+                    else:
+                        trans_line = line
+                elif line.startswith("TR:"):
+                    trans_line = line[3:].strip()
+                else:
+                    trans_line = line
+
+            self.txt_log.config(state=tk.DISABLED)
+            self.add_dialogue_entry(None, orig_line, trans_line, engine=eng)
+            return
+
+        self.txt_log.insert(tk.END, f"• {clean_txt}\n", "system_msg")
         self.txt_log.see(tk.END)
         self.txt_log.config(state=tk.DISABLED)
 
@@ -716,8 +783,8 @@ class VunoApp:
         t = self.get_theme_dict()
         if not is_tts_on:
             self.lbl_dub_info.config(
-                text="🔇 Seslendirme (Dublaj) KAPALI - Açmak için '🔊 Dublaj' kutusunu işaretleyin.",
-                fg=t["danger"]
+                text="🔇 Dublaj kapalı (Sadece görsel altyazı aktif)",
+                fg=t["text_secondary"]
             )
             return
 
@@ -1624,10 +1691,8 @@ class VunoApp:
 
             # Display translated line in GUI log & update status bar
             if is_dub:
-                # If TTS is enabled, on_speak will log the actual spoken line with speed, credit and voice info!
-                # Only log here if TTS is disabled so the user can read the text without sound.
                 if not self.config.get("tts_enabled", True):
-                    self.log(f"🎙️ [Dublaj]: {translated}\n---")
+                    self.add_dialogue_entry(speaker=spk, orig=orig, translated=translated, engine="Dublaj", gender=final_gender, is_dub=True)
                 t = self.get_theme_dict()
                 self.set_status("● Seslendirildi (Doğrudan Dublaj)", t["accent"])
             else:
@@ -1646,14 +1711,14 @@ class VunoApp:
 
                 fallback_note = getattr(self.translator, "last_fallback_note", "")
                 if fallback_note:
-                    self.log(f"EN: {orig}\n{target_lbl} [{engine_tag} ➔ MyMemory]: {translated}\n---")
+                    self.add_dialogue_entry(speaker=spk, orig=orig, translated=translated, engine=f"{engine_tag} ➔ MyMemory", gender=final_gender)
                     self.set_status(f"ℹ️ {fallback_note}", "#ffb86c")
                     self.translator.last_fallback_note = ""
                 elif "⚠️" in translated:
-                    self.log(f"EN: {orig}\n{target_lbl} [⚠️ {engine_tag} Uyarısı]: {translated}\n---")
+                    self.add_dialogue_entry(speaker=spk, orig=orig, translated=translated, engine=f"⚠️ {engine_tag}", gender=final_gender)
                     self.set_status(f"⚠️ {engine_tag} Hatası! Otomatik MyMemory yedeğiyle çevrildi.", "#ffb86c")
                 else:
-                    self.log(f"EN: {orig}\n{target_lbl} [{engine_tag}]: {translated}\n---")
+                    self.add_dialogue_entry(speaker=spk, orig=orig, translated=translated, engine=engine_tag, gender=final_gender)
                     t = self.get_theme_dict()
                     self.set_status(f"● Çevrildi ({engine_tag})", t["accent"])
 
@@ -1767,7 +1832,7 @@ class VunoApp:
                     self.engine_var.set(disp)
                 save_config(self.config)
 
-            self.btn_auto.config(text="⏸ Canlı Çeviriyi Durdur", bg=t["danger"], fg="#ffffff")
+            self.btn_auto.config(text="⏹️ Çeviriyi Durdur", bg=t["danger"], fg="#ffffff")
             self.btn_dubbing_live.config(state="disabled")
             self.set_status("● Canlı çeviri devrede (Diyalog bekleniyor...)", t["accent"])
             self.overlay.show()
@@ -1784,8 +1849,8 @@ class VunoApp:
         self.stop_event.set()
         self.last_seen_text = ""
         t = self.get_theme_dict()
-        self.btn_auto.config(text="⚡ Canlı Çeviriyi Başlat", bg=t["accent"], fg=t["accent_fg"], state="normal")
-        self.btn_dubbing_live.config(text="🎙️ Dublajı Başlat", bg=t["btn_sec_bg"], fg=t["accent"], state="normal")
+        self.btn_auto.config(text="▶ Canlı Çeviriyi Başlat (F8)", bg=t["accent"], fg=t["accent_fg"], state="normal")
+        self.btn_dubbing_live.config(text="🎙️ Sadece Dublaj", bg=t["btn_sec_bg"], fg=t["accent"], state="normal")
         self.set_status("● İşlem durduruldu", t["text_secondary"])
 
         # Stop speech immediately
@@ -2426,7 +2491,7 @@ class VunoApp:
             if hasattr(self, "reg_inner") and self.reg_inner.winfo_exists():
                 self.reg_inner.configure(bg=t["bg_card"])
             if hasattr(self, "btn_select") and self.btn_select.winfo_exists():
-                self.btn_select.configure(bg=t["accent"], fg=t["accent_fg"], activebackground=t["accent_hover"])
+                self.btn_select.configure(bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"])
             if hasattr(self, "btn_lock_win") and self.btn_lock_win.winfo_exists():
                 self.btn_lock_win.configure(bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"])
             if hasattr(self, "chk_sticky") and self.chk_sticky.winfo_exists():
@@ -2522,6 +2587,8 @@ class VunoApp:
             # Status Bar
             if hasattr(self, "status_bar") and self.status_bar.winfo_exists():
                 self.status_bar.configure(bg=t["bg_card"], fg=t["text_secondary"])
+
+            self._setup_log_tags(t)
         except Exception as e:
             print(f"[apply_theme error]: {e}")
 
