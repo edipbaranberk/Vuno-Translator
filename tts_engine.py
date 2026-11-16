@@ -11,42 +11,40 @@ import hashlib
 import shutil
 import wave
 import requests
-import urllib3
 import edge_tts
 
-import numpy as np
 import urllib.request
 import unicodedata
 
+from paths import data_path
+
 try:
     from gtts import gTTS
-except ImportError:
+except Exception:
     gTTS = None
 
-try:
+def _piper_voice_cls():
     from piper import PiperVoice
-except ImportError:
-    PiperVoice = None
+    return PiperVoice
 
-try:
+def _kokoro_cls():
+    # onnxruntime must load before WinRT OCR has a chance to clash, but only
+    # when a local neural voice is actually used.
+    import onnxruntime  # noqa: F401
     from kokoro_onnx import Kokoro
-except ImportError:
-    Kokoro = None
+    return Kokoro
 
 # Audio cache directory to eliminate duplicate synthesis & credit spend on dialog rewind / mouse rollback
-AUDIO_CACHE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cache", "audio")
+AUDIO_CACHE_DIR = data_path("cache", "audio")
 os.makedirs(AUDIO_CACHE_DIR, exist_ok=True)
 
 # Piper local models directory
-PIPER_MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "piper")
+PIPER_MODELS_DIR = data_path("models", "piper")
 os.makedirs(PIPER_MODELS_DIR, exist_ok=True)
 
 # Kokoro local models directory (on-demand download)
-KOKORO_MODELS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "kokoro")
+KOKORO_MODELS_DIR = data_path("models", "kokoro")
 os.makedirs(KOKORO_MODELS_DIR, exist_ok=True)
-
-# Disable SSL verification warnings for environments with custom root certificates
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # Voice Catalogs for Google Cloud TTS, ElevenLabs, and Edge-TTS
 GOOGLE_FEMALE_VOICES = [
@@ -359,7 +357,7 @@ class TTSEngine:
         try:
             url = "https://api.elevenlabs.io/v1/user/subscription"
             headers = {"xi-api-key": self.elevenlabs_key}
-            r = requests.get(url, headers=headers, timeout=4, verify=False)
+            r = requests.get(url, headers=headers, timeout=4)
             if r.status_code == 200:
                 data = r.json()
                 total = data.get("character_limit", 0)
@@ -550,6 +548,26 @@ class TTSEngine:
                 self.old_files.remove(path)
             except Exception:
                 pass
+
+    def _prune_audio_cache(self, max_files=300):
+        """Drop the oldest cached clips once the folder grows past max_files."""
+        try:
+            entries = []
+            for name in os.listdir(AUDIO_CACHE_DIR):
+                path = os.path.join(AUDIO_CACHE_DIR, name)
+                if os.path.isfile(path):
+                    entries.append((os.path.getmtime(path), path))
+            extra = len(entries) - max_files
+            if extra <= 0:
+                return
+            entries.sort()
+            for _, path in entries[:extra]:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     def stop(self):
         """Immediately halts active audio and cancels all pending/queued speech."""
@@ -826,7 +844,7 @@ class TTSEngine:
 
         for fpath, url in [(model_file, cfg["onnx"]), (json_file, cfg["json"])]:
             if not os.path.exists(fpath) or os.path.getsize(fpath) < 100:
-                resp = requests.get(url, stream=True, allow_redirects=True, verify=False, timeout=60)
+                resp = requests.get(url, stream=True, allow_redirects=True, timeout=60)
                 resp.raise_for_status()
                 with open(fpath, "wb") as f:
                     for chunk in resp.iter_content(chunk_size=1024 * 1024):
@@ -835,7 +853,9 @@ class TTSEngine:
 
     def _synthesize_piper(self, text, voice_name, temp_file, custom_rate=None):
         """Synthesizes text using local offline Piper neural TTS engine (ONNX)."""
-        if PiperVoice is None:
+        try:
+            PiperVoice = _piper_voice_cls()
+        except Exception:
             raise RuntimeError("piper-tts kütüphanesi kurulu değil!")
 
         is_female = ("dfki" in str(voice_name).lower()) or (not self._is_male_voice(voice_name))
@@ -997,7 +1017,7 @@ class TTSEngine:
                     "speakingRate": rate_float
                 }
             }
-            return requests.post(url, json=body, timeout=10, verify=False)
+            return requests.post(url, json=body, timeout=10)
 
         resp = do_request(voice_name)
         if resp.status_code != 200:
@@ -1045,7 +1065,7 @@ class TTSEngine:
 
         resp = None
         try:
-            resp = requests.post(url, headers=headers, json=payload, timeout=12, verify=False)
+            resp = requests.post(url, headers=headers, json=payload, timeout=12)
         except Exception as e:
             print(f"[ElevenLabs Uyarı]: İstek hatası: {e}. Hız ayarsız tekrar deneniyor...")
 
@@ -1061,7 +1081,7 @@ class TTSEngine:
                 }
             }
             try:
-                resp = requests.post(url, headers=headers, json=payload_no_speed, timeout=12, verify=False)
+                resp = requests.post(url, headers=headers, json=payload_no_speed, timeout=12)
             except Exception:
                 pass
 
@@ -1070,7 +1090,7 @@ class TTSEngine:
             print(f"[ElevenLabs Uyarı]: {model} başarısız ({resp.status_code}). Multilingual v2 deneniyor...")
             payload["model_id"] = "eleven_multilingual_v2"
             try:
-                resp = requests.post(url, headers=headers, json=payload, timeout=12, verify=False)
+                resp = requests.post(url, headers=headers, json=payload, timeout=12)
             except Exception:
                 pass
 
@@ -1097,7 +1117,9 @@ class TTSEngine:
         with self._kokoro_lock:
             if self._kokoro is not None:
                 return self._kokoro
-            if Kokoro is None:
+            try:
+                Kokoro = _kokoro_cls()
+            except Exception:
                 raise RuntimeError("kokoro-onnx kütüphanesi kurulu değil!")
             model_path, voices_path = self._get_kokoro_paths()
             if not model_path or not voices_path or not os.path.exists(voices_path):
@@ -1165,6 +1187,7 @@ class TTSEngine:
             synth_text = text.strip()
 
         samples, sample_rate = kokoro.create(synth_text, voice=clean_voice, speed=rate_mult)
+        import numpy as np
         pcm = (samples * 32767).clip(-32768, 32767).astype(np.int16)
         with wave.open(temp_file, "wb") as wf:
             wf.setnchannels(1)
@@ -1226,7 +1249,8 @@ class TTSEngine:
             return
 
         # Check disk cache for this exact voice + text + rate to completely avoid duplicate API calls & credit spend!
-        norm_speech = re.sub(r"[\s\.\,\:\;\-\_\'\"\`\~\!\?\[\]\(\)]+", "", speech_text).strip().lower()
+        # Preserve sentence-ending punctuation (? and !) so questions and exclamations keep distinct intonation.
+        norm_speech = re.sub(r"[\s\.\,\:\;\-\_\'\"\`\~\[\]\(\)]+", "", speech_text).strip().lower()
         is_wav = self.provider in ("piper", "kokoro")
         ext = ".wav" if is_wav else ".mp3"
         cache_id = hashlib.md5(f"{self.provider}_{chosen_voice}_{effective_rate}_{norm_speech}".encode("utf-8")).hexdigest()
@@ -1248,6 +1272,8 @@ class TTSEngine:
                 print(f"[Audio Cache Copy Error]: {ce}")
         else:
             try:
+                used_fallback = False
+                fallback_edge_voice = None
                 # Multi-provider generation with automated Edge-TTS fallback
                 if self.provider == "piper":
                     try:
@@ -1255,47 +1281,58 @@ class TTSEngine:
                     except Exception as pe:
                         print(f"[TTS Fallback]: Piper TTS hatası ({pe}). Edge-TTS'e geçiliyor...")
                         temp_file_mp3 = temp_file.rsplit(".", 1)[0] + ".mp3"
-                        edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
-                        self._synthesize_edge(speech_text, edge_voice, temp_file_mp3, custom_rate=effective_rate)
+                        fallback_edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
+                        self._synthesize_edge(speech_text, fallback_edge_voice, temp_file_mp3, custom_rate=effective_rate)
                         temp_file = temp_file_mp3
+                        used_fallback = True
                 elif self.provider == "kokoro":
                     try:
                         self._synthesize_kokoro(speech_text, chosen_voice, temp_file, custom_rate=effective_rate)
                     except Exception as ke:
                         print(f"[TTS Fallback]: Kokoro TTS hatası ({ke}). Edge-TTS'e geçiliyor...")
                         temp_file_mp3 = temp_file.rsplit(".", 1)[0] + ".mp3"
-                        edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
-                        self._synthesize_edge(speech_text, edge_voice, temp_file_mp3, custom_rate=effective_rate)
+                        fallback_edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
+                        self._synthesize_edge(speech_text, fallback_edge_voice, temp_file_mp3, custom_rate=effective_rate)
                         temp_file = temp_file_mp3
+                        used_fallback = True
                 elif self.provider == "gtts":
                     try:
                         self._synthesize_gtts(speech_text, chosen_voice, temp_file, custom_rate=effective_rate)
                     except Exception as ge:
                         print(f"[TTS Fallback]: gTTS hatası ({ge}). Edge-TTS'e geçiliyor...")
-                        edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
-                        self._synthesize_edge(speech_text, edge_voice, temp_file, custom_rate=effective_rate)
+                        fallback_edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
+                        self._synthesize_edge(speech_text, fallback_edge_voice, temp_file, custom_rate=effective_rate)
+                        used_fallback = True
                 elif self.provider == "google_chirp" and self.google_key:
                     try:
                         self._synthesize_google(speech_text, chosen_voice, temp_file, custom_rate=effective_rate)
                     except Exception as ge:
                         print(f"[TTS Fallback]: Google Chirp hatası ({ge}). Edge-TTS'e geçiliyor...")
-                        edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
-                        self._synthesize_edge(speech_text, edge_voice, temp_file, custom_rate=effective_rate)
+                        fallback_edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
+                        self._synthesize_edge(speech_text, fallback_edge_voice, temp_file, custom_rate=effective_rate)
+                        used_fallback = True
                 elif self.provider == "elevenlabs" and self.elevenlabs_key:
                     try:
                         self._synthesize_elevenlabs(speech_text, chosen_voice, temp_file, custom_rate=effective_rate)
                     except Exception as ee:
                         print(f"[TTS Fallback]: ElevenLabs hatası ({ee}). Edge-TTS'e geçiliyor...")
-                        edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
-                        self._synthesize_edge(speech_text, edge_voice, temp_file, custom_rate=effective_rate)
+                        fallback_edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
+                        self._synthesize_edge(speech_text, fallback_edge_voice, temp_file, custom_rate=effective_rate)
+                        used_fallback = True
                 else:
                     edge_voice = self.EDGE_VOICE_MALE if self._is_male_voice(chosen_voice) else self.EDGE_VOICE_FEMALE
                     self._synthesize_edge(speech_text, edge_voice, temp_file, custom_rate=effective_rate)
+
+                if used_fallback and fallback_edge_voice:
+                    # Cache fallback MP3 under edge_tts (.mp3) instead of overwriting the primary provider's .wav/.mp3 key
+                    fb_cache_id = hashlib.md5(f"edge_tts_{fallback_edge_voice}_{effective_rate}_{norm_speech}".encode("utf-8")).hexdigest()
+                    cached_audio_path = os.path.join(AUDIO_CACHE_DIR, f"{fb_cache_id}.mp3")
 
                 # Save generated audio to cache for instant free replay on mouse wheel rollback
                 if os.path.exists(temp_file) and os.path.getsize(temp_file) > 0:
                     try:
                         shutil.copyfile(temp_file, cached_audio_path)
+                        self._prune_audio_cache()
                     except Exception:
                         pass
 

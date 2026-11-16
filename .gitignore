@@ -21,7 +21,15 @@ cache/
 # Logs & Temporary Screenshot Crops
 *.log
 debug.log
+crash.log
 crop_*.png
+
+# Build & Packaging Outputs
+build/
+dist/
+.wrangler/
+release/Output/
+release/.wrangler/
 
 # Large Model Weights (automatically downloaded on-demand by application)
 models/

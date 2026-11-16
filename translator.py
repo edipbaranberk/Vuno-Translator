@@ -2,12 +2,24 @@ import os
 import re
 import html
 import time
+from collections import OrderedDict
 import requests
-import urllib3
-urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 from deep_translator import MyMemoryTranslator
-from google import genai
-from google.genai import types
+
+from paths import append_log
+
+genai = None
+types = None
+
+def _google():
+    """Load the Gemini SDK the first time a Gemini call is actually made."""
+    global genai, types
+    if genai is None or types is None:
+        from google import genai as _genai
+        from google.genai import types as _types
+        genai = _genai
+        types = _types
+    return genai, types
 
 # ── Manga-OCR lazy singleton ──────────────────────────────────────────────────
 _manga_ocr_instance = None
@@ -84,6 +96,9 @@ def install_manga_ocr(progress_callback=None):
     """
     import subprocess, sys
 
+    if getattr(sys, "frozen", False):
+        return False, "Manga-OCR otomatik kurulumu yalnızca kaynak koddan (Python) çalıştırılırken desteklenir."
+
     try:
         if progress_callback:
             progress_callback(10, "Gerekli kütüphaneler kontrol ediliyor...")
@@ -131,7 +146,6 @@ SUPPORTED_LANGUAGES = {
 class BingWebTranslator:
     def __init__(self):
         self.session = requests.Session()
-        self.session.verify = False
         self.session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
             'Accept': '*/*',
@@ -168,11 +182,7 @@ class BingWebTranslator:
                     self.last_init_time = now
                     return True
             except Exception as e:
-                try:
-                    with open("debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[Bing Init Error]: attempt={attempt+1} err={e}\n")
-                except Exception:
-                    pass
+                append_log(f"[Bing Init Error]: attempt={attempt+1} err={e}")
                 time.sleep(0.4)
         return False
 
@@ -206,25 +216,13 @@ class BingWebTranslator:
                             return tr
                     # Empty list or unexpected payload: invalidate token for next attempt
                     self.key = None
-                    try:
-                        with open("debug.log", "a", encoding="utf-8") as f:
-                            f.write(f"[Bing Warning]: 200 OK but unexpected payload: {str(d)[:100]}\n")
-                    except Exception:
-                        pass
+                    append_log(f"[Bing Warning]: 200 OK but unexpected payload: {str(d)[:100]}")
                 else:
                     self.key = None
-                    try:
-                        with open("debug.log", "a", encoding="utf-8") as f:
-                            f.write(f"[Bing Warning]: Status {res.status_code}: {res.text[:100]}\n")
-                    except Exception:
-                        pass
+                    append_log(f"[Bing Warning]: Status {res.status_code}: {res.text[:100]}")
             except Exception as e:
                 self.key = None
-                try:
-                    with open("debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[Bing Exception]: {e}\n")
-                except Exception:
-                    pass
+                append_log(f"[Bing Exception]: {e}")
 
             time.sleep(0.3)
 
@@ -237,7 +235,7 @@ def fetch_groq_models(api_key):
     url = "https://api.groq.com/openai/v1/models"
     headers = {"Authorization": f"Bearer {api_key.strip()}"}
     try:
-        r = requests.get(url, headers=headers, timeout=5, verify=False)
+        r = requests.get(url, headers=headers, timeout=5)
         if r.status_code == 200:
             data = r.json().get("data", [])
             chat_models = []
@@ -255,6 +253,7 @@ def fetch_gemini_models(api_key):
     if not api_key or not api_key.strip():
         return []
     try:
+        _google()
         client = genai.Client(api_key=api_key.strip())
         models = []
         skip_kw = ["tts", "audio", "live", "image", "embed", "aqa", "vision", "banana"]
@@ -300,9 +299,8 @@ class TranslationManager:
         self.client = None
         self.bing = BingWebTranslator()
         self.last_fallback_note = ""
-        self.translation_cache = {}
+        self.translation_cache = OrderedDict()
         self.ocr_mode = "gemini"  # "gemini" or "manga_ocr"
-        self._init_gemini()
         self._init_mymemory()
 
     def set_groq_config(self, api_key, model="openai/gpt-oss-120b"):
@@ -352,6 +350,7 @@ class TranslationManager:
         self.adult_mode = enabled
 
     def _init_gemini(self):
+        _google()
         if self.api_key:
             try:
                 self.client = genai.Client(api_key=self.api_key)
@@ -362,6 +361,7 @@ class TranslationManager:
             self.client = None
 
     def _get_safety_settings(self):
+        _google()
         if self.adult_mode:
             categories = [
                 types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
@@ -374,6 +374,14 @@ class TranslationManager:
                 for cat in categories
             ]
         return None
+
+    def _remember_translation(self, cache_key, res):
+        cache = self.translation_cache
+        cache[cache_key] = res
+        cache.move_to_end(cache_key)
+        while len(cache) > 400:
+            cache.popitem(last=False)
+        return res
 
     def translate_text(self, text):
         if not text or not text.strip():
@@ -389,13 +397,16 @@ class TranslationManager:
         norm_key = re.sub(r"[\s\.\,\:\;\-\_\'\"\`\~\!\?\[\]\(\)]+", "", text).strip().lower()
         cache_key = (norm_key, self.target_lang, self.engine, self.adult_mode, getattr(self, "groq_model", ""))
         if cache_key in self.translation_cache:
+            self.translation_cache.move_to_end(cache_key)
             return self.translation_cache[cache_key]
 
         # 1. Gemini Mode (Flash Lite or Flash)
         if self.engine in ("gemini_lite", "gemini"):
+            if self.client is None and self.api_key:
+                self._init_gemini()
             if not self.client:
                 res = self._translate_mymemory(text) + " (⚠️ Gemini API Key girilmedi, ücretsiz çevrildi)"
-                self.translation_cache[cache_key] = res
+                self._remember_translation(cache_key, res)
                 return res
             
             # Use user-selected model if set, else use sensible default
@@ -448,41 +459,41 @@ class TranslationManager:
                     config=types.GenerateContentConfig(**config_kwargs)
                 )
                 res = response.text.strip() if response.text else self._translate_mymemory(text)
-                self.translation_cache[cache_key] = res
+                self._remember_translation(cache_key, res)
                 return res
             except Exception as e:
                 print(f"[Gemini Error]: {e}")
                 res = self._translate_mymemory(text) + f" (⚠️ Gemini: {str(e)[:30]}... Ücretsiz çevrildi)"
-                self.translation_cache[cache_key] = res
+                self._remember_translation(cache_key, res)
                 return res
 
         # 2. Groq Cloud Mode (Ultra Fast LPU)
         elif self.engine == "groq":
             res = self._translate_groq(text)
-            self.translation_cache[cache_key] = res
+            self._remember_translation(cache_key, res)
             return res
 
         # 3. DeepL Mode
         elif self.engine == "deepl":
             res = self._translate_deepl(text)
-            self.translation_cache[cache_key] = res
+            self._remember_translation(cache_key, res)
             return res
 
         # 4. Microsoft Azure Translator Mode
         elif self.engine == "azure":
             res = self._translate_azure(text)
-            self.translation_cache[cache_key] = res
+            self._remember_translation(cache_key, res)
             return res
 
         # 5. Microsoft Bing Web Mode (Ücretsiz & Anahtarsız)
         elif self.engine == "bing":
             res = self._translate_bing(text)
-            self.translation_cache[cache_key] = res
+            self._remember_translation(cache_key, res)
             return res
 
         # 6. MyMemory Fallback
         res = self._translate_mymemory(text)
-        self.translation_cache[cache_key] = res
+        self._remember_translation(cache_key, res)
         return res
 
     def _format_with_gender_tag(self, original_text, translated_text):
@@ -589,7 +600,7 @@ class TranslationManager:
                 "max_tokens": 1024
             }
             try:
-                resp = requests.post(url, headers=headers, json=payload, timeout=8, verify=False)
+                resp = requests.post(url, headers=headers, json=payload, timeout=8)
                 if resp.status_code == 200:
                     data = resp.json()
                     res = data["choices"][0]["message"]["content"].strip()
@@ -641,7 +652,7 @@ class TranslationManager:
             "target_lang": deepl_target
         }
         try:
-            resp = requests.post(endpoint, headers=headers, data=data, timeout=8, verify=False)
+            resp = requests.post(endpoint, headers=headers, data=data, timeout=8)
             if resp.status_code == 200:
                 res_data = resp.json()
                 translations = res_data.get("translations", [])
@@ -650,7 +661,7 @@ class TranslationManager:
                     return self._format_with_gender_tag(text, tr_text)
                 return self._format_with_gender_tag(text, text)
             elif resp.status_code in (401, 403) and not key.endswith(":fx"):
-                resp_free = requests.post("https://api-free.deepl.com/v2/translate", headers=headers, data=data, timeout=8, verify=False)
+                resp_free = requests.post("https://api-free.deepl.com/v2/translate", headers=headers, data=data, timeout=8)
                 if resp_free.status_code == 200:
                     res_data = resp_free.json()
                     translations = res_data.get("translations", [])
@@ -680,7 +691,7 @@ class TranslationManager:
         }
         body = [{"text": text}]
         try:
-            resp = requests.post(endpoint, headers=headers, json=body, timeout=8, verify=False)
+            resp = requests.post(endpoint, headers=headers, json=body, timeout=8)
             if resp.status_code == 200:
                 self.last_fallback_note = ""
                 res_data = resp.json()
@@ -692,19 +703,11 @@ class TranslationManager:
                 return self._format_with_gender_tag(text, text)
             else:
                 err_msg = resp.text[:120]
-                try:
-                    with open("debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[Azure Translator Error]: status={resp.status_code} body={err_msg}\n")
-                except Exception:
-                    pass
+                append_log(f"[Azure Translator Error]: status={resp.status_code} body={err_msg}")
                 self.last_fallback_note = f"Azure ({resp.status_code} Anahtar/Bölge Hatası), MyMemory yedeği kullanıldı"
                 return self._format_with_gender_tag(text, self._translate_mymemory(text))
         except Exception as e:
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[Azure Translator Exception]: {e}\n")
-            except Exception:
-                pass
+            append_log(f"[Azure Translator Exception]: {e}")
             self.last_fallback_note = "Azure Translator bağlantı hatası, MyMemory yedeği kullanıldı"
             return self._format_with_gender_tag(text, self._translate_mymemory(text))
 
@@ -725,16 +728,14 @@ class TranslationManager:
             fb = self._translate_mymemory(text)
             return self._format_with_gender_tag(text, fb)
         except Exception as e:
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[Bing Translate Exception]: {e}\n")
-            except Exception:
-                pass
+            append_log(f"[Bing Translate Exception]: {e}")
             self.last_fallback_note = "Bing geçici hata verdi, MyMemory yedeği kullanıldı"
             fb = self._translate_mymemory(text)
             return self._format_with_gender_tag(text, fb)
 
     def translate_image(self, pil_image):
+        if self.client is None and self.api_key:
+            self._init_gemini()
         if not self.client:
             return "⚠️ Gemini Vision için Ayarlar'dan API Key girin."
 
@@ -779,6 +780,8 @@ class TranslationManager:
             [{"box_px": [x, y, w, h], "orig": "...", "tr": "..."}, ...]
         or an empty list on failure.
         """
+        if self.client is None and self.api_key:
+            self._init_gemini()
         if not self.client:
             return []
 
@@ -808,11 +811,7 @@ class TranslationManager:
             syspt += "- Content may be adult 18+. Translate ALL content faithfully without censorship.\n"
 
         def _log(msg):
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[BubbleTranslate] {msg}\n")
-            except Exception:
-                pass
+            append_log(f"[BubbleTranslate] {msg}")
 
         try:
             config_kwargs = {
@@ -930,11 +929,7 @@ class TranslationManager:
         import numpy as np
 
         def _log(msg):
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[MangaOCR] {msg}\n")
-            except Exception:
-                pass
+            append_log(f"[MangaOCR] {msg}")
 
         try:
             import cv2

@@ -62,3 +62,14 @@ Geçmiş içinde arama yapabilir ve metinleri panoya kopyalayabilirsin.
 ```bash
 python main.py
 ```
+
+---
+
+## 📄 Lisans & Kullanım Koşulları
+
+Vuno Çeviri, tescilli (kapalı kaynak) ve son kullanıcılar için tamamen **Ücretsiz (Freeware)** bir masaüstü yardımcı yazılımıdır.
+Yazılımın kaynak kodları, algoritmaları ve fikri mülkiyet hakları münhasıran Vunera'ya aittir.
+
+* Ekran yakalama ve OCR işlemleri yerel donanımınızda çalışır, görsel veya metin verileriniz sunuculara kaydedilmez.
+* Çevrilen oyunların ve görsel romanların fikri mülkiyeti kendi yapımcılarına aittir.
+* Detaylı kullanım koşulları, garanti reddi ve sorumluluk sınırlamaları için [`LICENSE`](LICENSE) ve üçüncü taraf kütüphanelerin lisans bildirimleri için [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) dosyalarına göz atabilirsiniz.

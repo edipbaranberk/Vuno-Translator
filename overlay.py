@@ -238,14 +238,11 @@ class SubtitleOverlay:
                     fill="#0b0d14", outline="", width=0
                 )
 
-            # 3. High-definition multi-layer black outline stroke + drop shadow
+            # 3. Crisp 8-way black outline stroke + drop shadow (9 layers instead of 23 for fast redraws)
             stroke_offsets = [
-                (-3, 0), (3, 0), (0, -3), (0, 3),
-                (-2, -2), (2, -2), (-2, 2), (2, 2),
                 (-2, 0), (2, 0), (0, -2), (0, 2),
-                (-1, -1), (1, -1), (-1, 1), (1, 1),
-                (-1, 0), (1, 0), (0, -1), (0, 1),
-                (0, 4), (1, 4), (-1, 4)  # Natural bottom drop shadow
+                (-2, -2), (2, -2), (-2, 2), (2, 2),
+                (0, 4)  # Natural bottom drop shadow
             ]
             for ox, oy in stroke_offsets:
                 self.canvas.create_text(
@@ -286,7 +283,7 @@ class SubtitleOverlay:
         if self.style == "card":
             self.window.attributes("-alpha", alpha)
 
-    def place_near_region(self, x, y, w, h):
+    def place_near_region(self, x, y, w, h, redraw=True):
         screen_w = self.window.winfo_screenwidth()
         screen_h = self.window.winfo_screenheight()
 
@@ -294,7 +291,8 @@ class SubtitleOverlay:
         self.cur_w = max(750, min(1350, max(w + 100, 950)))
         overlay_x = max(10, min(screen_w - self.cur_w - 10, x + (w - self.cur_w) // 2))
 
-        self.cur_h = max(120, int(self.font_size * 5.5))
+        if redraw or not getattr(self, "cur_h", 0):
+            self.cur_h = max(120, int(self.font_size * 5.5))
 
         if y + h + self.cur_h + 10 < screen_h:
             overlay_y = y + h + 10
@@ -303,12 +301,16 @@ class SubtitleOverlay:
         else:
             overlay_y = max(10, screen_h - self.cur_h - 15)
 
-        self.window.geometry(f"{self.cur_w}x{self.cur_h}+{overlay_x}+{overlay_y}")
-        self.window.update_idletasks()
-        self.render_content()
+        if redraw:
+            self.window.geometry(f"{self.cur_w}x{self.cur_h}+{overlay_x}+{overlay_y}")
+            self.window.update_idletasks()
+            self.render_content()
+        else:
+            self.window.geometry(f"+{overlay_x}+{overlay_y}")
 
     def show(self):
         self.is_visible = True
+        self.window._vuno_stay_hidden = False
         self.window.deiconify()
         self.window.attributes("-topmost", True)
         self.render_content()
@@ -316,5 +318,6 @@ class SubtitleOverlay:
     def hide(self):
         self.is_visible = False
         self.clear()
+        self.window._vuno_stay_hidden = True
         self.window.withdraw()
         self.window.update_idletasks()

@@ -1,14 +1,84 @@
 import re
+import threading
+import zlib
 import numpy as np
 from PIL import Image, ImageEnhance, ImageGrab, ImageOps, ImageDraw
 import mss
 import winocr
 
+# Sentinel: capture succeeded but pixels match the previous frame.
+UNCHANGED_FRAME = object()
+
+_PLAYER_TIMECODE_RE = re.compile(
+    r'\b\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?\s*(?:[\/\-\|\\]\s*\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?)?\b'
+)
+_PLAYER_NOISE_RES = tuple(re.compile(p, re.IGNORECASE) for p in (
+    r'^\s*Trk[gcç]e\s*[:：]?\s*',
+    r'\bTrk[gcç]e\b\s*[:：]?',
+    r'\[?\b(?:Türkçe|Turkce|Trkge|Trkçe)\s*(?:Altyazı(?:lı)?|Altyazi(?:li)?|Dublaj)?\b\]?\s*[:：]?',
+    r'\[?\b(?:Orijinal|Orijınal|Orjinal)\s*(?:\(?\s*Altyazısız\s*\)?|\(?\s*Altyazisiz\s*\)?)\b\]?',
+    r'\(?\b(?:Altyazısız|Altyazisiz)\b\)?',
+    r'\(?\b(?:Altyazılı|Altyazili|Altyazı|Altyazi)\b\)?',
+    r'\(?\b(?:Dublajlı|Dublajli|Dublaj)\b\)?',
+    r'\b(?:10|15|30)\s*(?:sn|s|sec)?\b',
+    r'\[?\b(?:CC|HD|HQ|1080p|720p|4K)\b\]?',
+    r'\[?\b(?:Bölüm|Sezon)\s*\d*\b\]?',
+))
+_EMPTY_BRACKETS_RE = re.compile(r'\[\s*\]|\(\s*\)')
+_SLASH_NOISE_RE = re.compile(r'[\/\\\|\_]+')
+_SPACE_RE = re.compile(r'\s+')
+_PURE_TIMECODE_RE = re.compile(r'^(?:[\d\:\.\-\s\/\\\|]+|If\.[^\s]*|\.?10|\.?15|\.?30)+$')
+_CLOCK_RE = re.compile(r'\d{1,2}[:\.]\d{2}')
+_LETTERS_RE = re.compile(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]')
+
 class OCREngine:
     def __init__(self):
         self.last_text = ""
+        self._sct = None
+        self._sct_tid = None
+        self._last_frame_sig = None
 
-    def capture_region(self, region):
+    def reset_frame_signature(self):
+        """Force the next capture to be treated as new (loop start / region change)."""
+        self._last_frame_sig = None
+
+    def is_unchanged(self, img):
+        return img is UNCHANGED_FRAME
+
+    def _close_sct(self):
+        sct = self._sct
+        self._sct = None
+        self._sct_tid = None
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:
+                pass
+
+    def _grab_mss(self, monitor):
+        """Reuse one mss context per worker thread. mss is not safe across threads."""
+        tid = threading.get_ident()
+        if self._sct is None or self._sct_tid != tid:
+            self._close_sct()
+            self._sct = mss.mss()
+            self._sct_tid = tid
+        try:
+            return self._sct.grab(monitor)
+        except Exception:
+            self._close_sct()
+            self._sct = mss.mss()
+            self._sct_tid = tid
+            return self._sct.grab(monitor)
+
+    def _image_or_unchanged(self, img, skip_unchanged):
+        raw = img.tobytes()
+        sig = (img.size[0], img.size[1], zlib.adler32(raw))
+        if skip_unchanged and sig == self._last_frame_sig:
+            return UNCHANGED_FRAME
+        self._last_frame_sig = sig
+        return img
+
+    def capture_region(self, region, skip_unchanged=False):
         x, y, w, h = region
         if w <= 10 or h <= 10:
             return None
@@ -20,31 +90,27 @@ class OCREngine:
         grab_w = int(w)
         grab_h = int(h) + margin_top
 
-        # 1. Try mss (ultra-fast)
+        # 1. Try mss (context stays open for the capture thread)
         try:
-            with mss.mss() as sct:
-                monitor = {"left": grab_x, "top": grab_y, "width": grab_w, "height": grab_h}
-                sct_img = sct.grab(monitor)
-                img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
-                return img
+            monitor = {"left": grab_x, "top": grab_y, "width": grab_w, "height": grab_h}
+            sct_img = self._grab_mss(monitor)
+            raw = sct_img.bgra
+            sig = (sct_img.size[0], sct_img.size[1], zlib.adler32(raw))
+            if skip_unchanged and sig == self._last_frame_sig:
+                return UNCHANGED_FRAME
+            self._last_frame_sig = sig
+            return Image.frombytes("RGB", sct_img.size, raw, "raw", "BGRX")
         except Exception as e1:
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[MSS Error]: {e1}\n")
-            except Exception:
-                pass
+            print(f"[MSS Error]: {e1}")
+            self._close_sct()
 
         # 2. Fallback to PIL ImageGrab
         try:
             bbox = (grab_x, grab_y, grab_x + grab_w, grab_y + grab_h)
-            img = ImageGrab.grab(bbox=bbox, all_screens=True)
-            return img.convert("RGB")
+            img = ImageGrab.grab(bbox=bbox, all_screens=True).convert("RGB")
+            return self._image_or_unchanged(img, skip_unchanged)
         except Exception as e2:
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[ImageGrab Error]: {e2}\n")
-            except Exception:
-                pass
+            print(f"[ImageGrab Error]: {e2}")
             return None
 
     def preprocess_for_ocr(self, img):
@@ -52,10 +118,11 @@ class OCREngine:
         Enhance readability of text for OCR.
         """
         w, h = img.size
-        # Upscale if height is under 260px to make game letters crisp
+        # Upscale if height is under 260px to make game letters crisp.
+        # Bilinear is enough for OCR and much cheaper than Lanczos every frame.
         if h < 260:
             factor = max(2, int(300 / h))
-            img = img.resize((w * factor, h * factor), Image.Resampling.LANCZOS)
+            img = img.resize((w * factor, h * factor), Image.Resampling.BILINEAR)
         
         enhancer = ImageEnhance.Contrast(img)
         img = enhancer.enhance(1.4)
@@ -142,7 +209,7 @@ class OCREngine:
         mask = np.full(arr.shape[:2], 255, dtype=np.uint8)
         mask[is_text_color] = 0
         im_col = Image.fromarray(mask)
-        up = im_col.resize((im_col.width * 3, im_col.height * 3), Image.Resampling.LANCZOS)
+        up = im_col.resize((im_col.width * 3, im_col.height * 3), Image.Resampling.NEAREST)
         padded = ImageOps.expand(up, border=35, fill=255)
         d = ImageDraw.Draw(padded)
         d.text((padded.width - 25, padded.height // 2 - 10), ":", fill=0)
@@ -165,28 +232,14 @@ class OCREngine:
         if not text:
             return ""
         # Strip player timecodes e.g. 28:46 / 1:58:44 or 00:15 / 02:30 or 28:46
-        cleaned = re.sub(r'\b\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?\s*(?:[\/\-\|\\]\s*\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?)?\b', '', text)
-        
-        # Strip player UI button keywords (e.g. Türkçe Dublaj, Türkçe Altyazılı, Orijinal (Altyazısız), Trkge:, Trkçe:)
-        patterns = [
-            r'^\s*Trk[gcç]e\s*[:：]?\s*',
-            r'\bTrk[gcç]e\b\s*[:：]?',
-            r'\[?\b(?:Türkçe|Turkce|Trkge|Trkçe)\s*(?:Altyazı(?:lı)?|Altyazi(?:li)?|Dublaj)?\b\]?\s*[:：]?',
-            r'\[?\b(?:Orijinal|Orijınal|Orjinal)\s*(?:\(?\s*Altyazısız\s*\)?|\(?\s*Altyazisiz\s*\)?)\b\]?',
-            r'\(?\b(?:Altyazısız|Altyazisiz)\b\)?',
-            r'\(?\b(?:Altyazılı|Altyazili|Altyazı|Altyazi)\b\)?',
-            r'\(?\b(?:Dublajlı|Dublajli|Dublaj)\b\)?',
-            r'\b(?:10|15|30)\s*(?:sn|s|sec)?\b',
-            r'\[?\b(?:CC|HD|HQ|1080p|720p|4K)\b\]?',
-            r'\[?\b(?:Bölüm|Sezon)\s*\d*\b\]?'
-        ]
-        for p in patterns:
-            cleaned = re.sub(p, '', cleaned, flags=re.IGNORECASE)
-        
-        # Strip empty brackets and remaining noise
-        cleaned = re.sub(r'\[\s*\]|\(\s*\)', '', cleaned)
-        cleaned = re.sub(r'[\/\\\|\_]+', ' ', cleaned)
-        cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+        cleaned = _PLAYER_TIMECODE_RE.sub('', text)
+
+        for cre in _PLAYER_NOISE_RES:
+            cleaned = cre.sub('', cleaned)
+
+        cleaned = _EMPTY_BRACKETS_RE.sub('', cleaned)
+        cleaned = _SLASH_NOISE_RE.sub(' ', cleaned)
+        cleaned = _SPACE_RE.sub(' ', cleaned).strip()
         return cleaned
 
     @classmethod
@@ -195,11 +248,11 @@ class OCREngine:
             return True
         t = text.strip()
         # Pure timecodes / seek controls e.g. "20:26 / 1:57:46", ".10: 20.229 If.9-.e", "08:42"
-        if re.match(r'^(?:[\d\:\.\-\s\/\\\|]+|If\.[^\s]*|\.?10|\.?15|\.?30)+$', t):
+        if _PURE_TIMECODE_RE.match(t):
             return True
         # Timecode present and fewer than 4 letters
-        letters = re.findall(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]', t)
-        if len(letters) < 4 and re.search(r'\d{1,2}[:\.]\d{2}', t):
+        letters = _LETTERS_RE.findall(t)
+        if len(letters) < 4 and _CLOCK_RE.search(t):
             return True
 
         # Check against clean_video_player_ui_noise

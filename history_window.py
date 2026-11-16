@@ -20,6 +20,8 @@ class HistoryWindow:
             "trans": translated if translated else "-"
         }
         self.entries.append(entry)
+        if len(self.entries) > 300:
+            self.entries = self.entries[-300:]
         if self.window and self.window.winfo_exists():
             self._insert_entry_ui(entry)
 

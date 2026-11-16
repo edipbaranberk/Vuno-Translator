@@ -56,6 +56,7 @@ class BubbleOverlay:
         )
         self.canvas.pack(fill=tk.BOTH, expand=True)
 
+        self.window._vuno_stay_hidden = True
         self.window.withdraw()
         self._is_visible = False
 
@@ -110,6 +111,7 @@ class BubbleOverlay:
             return
 
         if not self._is_visible:
+            self.window._vuno_stay_hidden = False
             self.window.deiconify()
             self._is_visible = True
 
@@ -121,6 +123,7 @@ class BubbleOverlay:
         try:
             self.canvas.delete("all")
             if self._is_visible:
+                self.window._vuno_stay_hidden = True
                 self.window.withdraw()
                 self._is_visible = False
         except Exception:

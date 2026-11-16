@@ -1,0 +1,116 @@
+VUNO ÇEVİRİ - SON KULLANICI LİSANS SÖZLEŞMESİ (EULA)
+END USER LICENSE AGREEMENT (EULA)
+
+Sürüm / Version: 1.0
+Son Güncelleme / Last Updated: 11 Ekim 2026 / October 11, 2026
+Geliştirici / Developer: Vunera (vunerateam@gmail.com)
+Web: https://www.vunera.info/ceviri
+
+================================================================================
+TÜRKÇE (TR)
+================================================================================
+
+LÜTFEN BU YAZILIMI (VUNO ÇEVİRİ) İNDİRMEDEN, YÜKLEMEDEN VEYA KULLANMADAN ÖNCE 
+BU SÖZLEŞMEYİ DİKKATLE OKUYUNUZ. YAZILIMI KULLANARAK BU SÖZLEŞMENİN TÜM ŞARTLARINI 
+KABUL ETMİŞ SAYILIRSINIZ. ŞARTLARI KABUL ETMİYORSANIZ YAZILIMI KULLANMAYINIZ VE 
+BİLGİSAYARINIZDAN KALDIRINIZ.
+
+1. LİSANS TANIMI VE KULLANIM HAKKI (ÜCRETSİZ / FREEWARE)
+Vuno Çeviri, Vunera tarafından kullanıcılara tamamen ÜCRETSİZ (Freeware) olarak sunulan 
+tescilli (kapalı kaynak) bir canlı ekran çeviri ve yapay zeka dublaj yazılımıdır. 
+Bu sözleşme ile size; yazılımı kişisel eğlence, oyun veya çeviri ihtiyaçlarınız için 
+Windows uyumlu cihazlarınızda çalıştırmak üzere münhasır olmayan, devredilemez bir kullanım 
+hakkı tanınmaktadır.
+
+2. MÜLKİYET VE FİKRİ MÜLKİYET HAKLARI (KAPALI KAYNAK)
+Yazılımın kaynak kodları, derlenmiş dosyaları, arayüz tasarımları, dublaj eşleştirme 
+algoritmaları, logoları ve tüm fikri mülkiyet hakları münhasıran Vunera'ya aittir. 
+Bu yazılım satılmamakta, yalnızca lisanslanmaktadır.
+
+3. KISITLAMALAR
+Kullanıcılar aşağıdaki eylemleri gerçekleştiremez:
+a) Yazılımı tersine mühendisliğe tabi tutmak (reverse engineering), decompile etmek, 
+   parçalarına ayırmak (disassemble) veya kaynak kodlarını elde etmeye çalışmak.
+b) Yazılımı veya herhangi bir bileşenini satmak, kiralamak, lisanslamak ya da ticari bir 
+   bedel karşılığında dağıtmak.
+c) Yazılımı değiştirerek veya yeniden adlandırarak kendi ürünüymüş gibi sunmak.
+d) Yazılımın içindeki telif hakkı veya marka bildirimlerini silmek veya değiştirmek.
+
+4. EKRAN GÖRÜNTÜSÜ VE METİN GİZLİLİĞİ (LOCAL-FIRST OCR)
+Vuno Çeviri, ekranınızda belirlediğiniz pencereleri veya koordinatları yalnızca anlık metin 
+okuma (OCR) amacıyla yerel bellek üzerinden tarar. Ekran görüntüleri hiçbir harici sunucuda 
+depolanmaz, kaydedilmez veya analiz amacıyla üçüncü taraflarla paylaşılmaz. OCR işlemi 
+cihazınızdaki yerel Windows kütüphaneleri (Windows.Media.Ocr) aracılığıyla yerel olarak yürütülür.
+Kişisel API anahtarlarınız (BYOK) ve kullanıcı ayarlarınız yalnızca yerel bilgisayarınızda saklanır.
+
+5. ÜÇÜNCÜ TARAF OYUN, İÇERİK VE ÇEVİRİ SORUMLULUK REDDİ
+a) Vuno Çeviri; görsel romanlar, hikaye odaklı oyunlar (Ren'Py vb.) veya videolar için bağımsız 
+   bir yardımcı araçtır (utility). Çevrilen veya seslendirilen üçüncü taraf oyunların, eserlerin 
+   ve metinlerin fikri mülkiyeti ilgili hak sahiplerine aittir. Vunera bu oyunlar üzerinde hiçbir 
+   hak iddia etmez ve bu içeriklerle resmi bir ortaklığı bulunmamaktadır.
+b) Ekranda taranan ve çevrilen içeriklerin telif, yaş uygunluğu (18+) ve yasal sorumluluğu 
+   tamamen ilgili içeriği çalıştıran kullanıcıya aittir.
+
+6. GARANTİ REDDİ (DISCLAIMER OF WARRANTY - "AS IS")
+BU YAZILIM "OLDUĞU GİBİ" (AS IS) SAĞLANMAKTADIR. ÇEVİRİ DOĞRULUĞU, SES SENTEZİ KALİTESİ, 
+OYUNLARLA KESİNTİSİZ UYUMLULUK DÂHİL OLMAK ÜZERE HİÇBİR AÇIK VEYA ZIMNİ GARANTİ VERİLMEMEKTEDİR. 
+YAZILIMIN KULLANIMINDAN DOĞABİLECEK TÜM RİSKLER KULLANICIYA AİTTİR.
+
+7. SORUMLULUĞUN SINIRLANDIRILMASI (LIMITATION OF LIABILITY)
+VUNERA VEYA GELİŞTİRİCİLERİ, BU YAZILIMIN KULLANIMINDAN VEYA KULLANILAMAMASINDAN DOĞABİLECEK 
+HİÇBİR DOĞRUDAN, DOLAYLI, ARIZİ VEYA ÖZEL ZARARDAN (OYUN ÇÖKMELERİ, VERİ KAYBI, İŞ KESİNTİSİ DÂHİL) 
+SORUMLU TUTULAMAZ.
+
+8. ÜÇÜNCÜ TARAF BİLEŞENLER
+Yazılım; Python açık kaynak ekosisteminden (mss, winocr, deep-translator, edge-tts, pystray vb.) 
+yararlanmaktadır. Bu bileşenlerin lisansları THIRD_PARTY_LICENSES dosyasında listelenmiştir.
+
+================================================================================
+ENGLISH (EN)
+================================================================================
+
+PLEASE READ THIS AGREEMENT CAREFULLY BEFORE DOWNLOADING, INSTALLING, OR USING 
+VUNO ÇEVİRİ. BY USING THIS SOFTWARE, YOU AGREE TO BE BOUND BY THE TERMS OF THIS 
+AGREEMENT. IF YOU DO NOT AGREE, DO NOT INSTALL OR USE THE SOFTWARE.
+
+1. GRANT OF LICENSE (FREEWARE)
+Vuno Çeviri is proprietary, closed-source desktop screen translation and AI dubbing 
+software provided by Vunera free of charge (Freeware). Vunera grants you a non-exclusive, 
+non-transferable, royalty-free license to use the Software on compatible Windows devices 
+for personal translation and gameplay assistance.
+
+2. OWNERSHIP & INTELLECTUAL PROPERTY
+The Software, including its source code, UI, dubbing pairing algorithms, and assets, 
+is the exclusive property of Vunera. The Software is licensed, not sold.
+
+3. RESTRICTIONS
+You may not:
+a) Decompile, disassemble, reverse engineer, or attempt to derive source code from the Software.
+b) Sell, rent, lease, sublicense, or distribute the Software for commercial gain.
+c) Modify, rebrand, or create derivative works of the Software.
+d) Remove or alter proprietary notices or copyright marks.
+
+4. SCREEN CAPTURE & OCR PRIVACY
+Vuno Çeviri captures only the user-designated screen regions in local memory for on-the-fly 
+OCR. Screen captures are never saved, uploaded, or transmitted to remote storage servers. 
+OCR is performed locally on your device via Windows.Media.Ocr. Personal API keys (BYOK) 
+are stored exclusively on your local machine.
+
+5. THIRD-PARTY GAME CONTENT DISCLAIMER
+Vuno Çeviri functions solely as an assistive translation tool. All intellectual property 
+rights of third-party games, visual novels, and content being translated belong to their 
+respective creators and copyright holders. The user assumes all legal responsibility for 
+the content viewed and processed through the tool.
+
+6. DISCLAIMER OF WARRANTIES ("AS IS")
+THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND. NO GUARANTEE IS MADE 
+REGARDING TRANSLATION ACCURACY, VOICE SYNTHESIS RELIABILITY, OR COMPATIBILITY WITH 
+SPECIFIC GAMES OR OPERATING SYSTEM UPDATES.
+
+7. LIMITATION OF LIABILITY
+IN NO EVENT SHALL VUNERA BE LIABLE FOR ANY DAMAGES, INCLUDING DATA LOSS, GAME CRASHES, 
+OR SYSTEM INSTABILITY ARISING FROM THE USE OF THE SOFTWARE.
+
+8. THIRD-PARTY COMPONENTS
+The software utilizes open-source Python packages (including mss, winocr, deep-translator, 
+edge-tts, and pystray). See THIRD_PARTY_LICENSES for details.

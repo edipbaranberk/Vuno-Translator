@@ -1,7 +1,24 @@
+import copy
 import json
 import os
+import shutil
 
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+from paths import data_path
+
+# Kullanıcı verisi artık kurulum klasöründe değil, kullanıcı profilinde tutulur.
+CONFIG_FILE = data_path("config.json")
+# Eski sürümler config.json'u kurulum klasörüne yazıyordu; varsa bir kez taşı.
+_LEGACY_CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
+
+
+def _migrate_legacy_config():
+    if os.path.exists(CONFIG_FILE) or not os.path.exists(_LEGACY_CONFIG_FILE):
+        return
+    try:
+        shutil.copy2(_LEGACY_CONFIG_FILE, CONFIG_FILE)
+    except Exception:
+        pass
+
 
 DEFAULT_CONFIG = {
     "theme": "dark",  # "dark" (Koyu Kurumsal Slate) veya "light" (Açık Kurumsal Modern)
@@ -94,13 +111,15 @@ DEFAULT_CONFIG = {
 }
 
 def load_config():
+    _migrate_legacy_config()
     if not os.path.exists(CONFIG_FILE):
-        save_config(DEFAULT_CONFIG)
-        return DEFAULT_CONFIG.copy()
+        default_cfg = copy.deepcopy(DEFAULT_CONFIG)
+        save_config(default_cfg)
+        return default_cfg
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-            merged = DEFAULT_CONFIG.copy()
+            merged = copy.deepcopy(DEFAULT_CONFIG)
             merged.update(cfg)
             # Remove discontinued engines
             if merged.get("engine") in ("gemini", "gemini_vision"):
@@ -147,7 +166,7 @@ def load_config():
             return merged
     except Exception as e:
         print(f"Error loading config: {e}")
-        return DEFAULT_CONFIG.copy()
+        return copy.deepcopy(DEFAULT_CONFIG)
 
 def save_config(cfg):
     try:

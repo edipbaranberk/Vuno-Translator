@@ -1,9 +1,3 @@
-# Pre-load onnxruntime before any other Windows COM/WinRT modules to ensure clean C++ DLL init
-try:
-    import onnxruntime
-except Exception:
-    pass
-
 import sys
 import os
 import time
@@ -11,10 +5,12 @@ import threading
 import ctypes
 import re
 import collections
+import webbrowser
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-# DPI Awareness for crisp UI & pixel-perfect coordinates on Windows
+# DPI Awareness for crisp UI & pixel-perfect coordinates on Windows.
+# Must happen before CustomTkinter, which would otherwise scale a second time.
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
 except Exception:
@@ -22,6 +18,64 @@ except Exception:
         ctypes.windll.user32.SetProcessDPIAware()
     except Exception:
         pass
+
+# Without this, Windows pins the taskbar button to python.exe and shows the Python icon.
+try:
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Vunera.VunoCeviri")
+except Exception:
+    pass
+
+import customtkinter as ctk
+ctk.deactivate_automatic_dpi_awareness()
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("dark-blue")
+# CTk koyu başlık için pencereyi gizleyip tekrar açıyor. Windows bunu ikinci görev çubuğu
+# simgesi sanıyor. Başlığı biz DWM ile boyuyoruz, o gizle-aç döngüsü kapalı kalsın.
+ctk.CTk._deactivate_windows_window_header_manipulation = True
+
+def _debounce_ctk_resize():
+    """Resize sırasında her pikselde tüm düğmeleri yeniden çizmeyi kare başına bire indir."""
+    from customtkinter.windows.widgets.core_widget_classes.ctk_base_class import CTkBaseClass
+
+    def _update_dimensions_event(self, event):
+        # Köşesi ve kenarlığı olmayan düz WFrame'lerde Canvas poligon çizimine gerek yok
+        if getattr(self, "_vuno_flat_frame", False):
+            self._current_width = self._reverse_widget_scaling(event.width)
+            self._current_height = self._reverse_widget_scaling(event.height)
+            return
+
+        self._vuno_pending_size = (event.width, event.height)
+        if getattr(self, "_vuno_resize_job", None):
+            return
+
+        def _flush(widget=self):
+            widget._vuno_resize_job = None
+            size = getattr(widget, "_vuno_pending_size", None)
+            if not size:
+                return
+            width, height = size
+            try:
+                if not widget.winfo_exists():
+                    return
+                changed = (
+                    round(widget._current_width) != round(widget._reverse_widget_scaling(width))
+                    or round(widget._current_height) != round(widget._reverse_widget_scaling(height))
+                )
+                if changed:
+                    widget._current_width = widget._reverse_widget_scaling(width)
+                    widget._current_height = widget._reverse_widget_scaling(height)
+                    widget._draw(no_color_updates=True)
+            except Exception:
+                pass
+
+        try:
+            self._vuno_resize_job = self.after(16, _flush)
+        except Exception:
+            pass
+
+    CTkBaseClass._update_dimensions_event = _update_dimensions_event
+
+_debounce_ctk_resize()
 
 # Automatically hide black console/terminal window if launched via python or bat
 if sys.platform == "win32":
@@ -60,113 +114,61 @@ from tts_engine import (
     KOKORO_FEMALE_VOICES, KOKORO_MALE_VOICES
 )
 from character_modal import CharacterVoiceModal
+import updater
+import paths
+from version import APP_VERSION
+from ui_widgets import (
+    resource_path,
+    APP_BASE_THEMES,
+    ACCENT_PALETTES,
+    get_theme_dict,
+    APP_THEMES,
+    _lift_hex,
+    WFrame,
+    WLabel,
+    WButton,
+    WCheck,
+    WCard,
+    WEntry,
+    WCombo,
+    apply_dark_titlebar,
+    hide_from_taskbar,
+    apply_app_icon,
+    install_dark_toplevel_hook,
+    _combo,
+)
 
-APP_BASE_THEMES = {
-    "dark": {
-        "name": "Koyu Tema (Kurumsal Slate & Gece)",
-        "bg_win": "#0f1117",
-        "bg_card": "#161b22",
-        "bg_card_sub": "#21262d",
-        "bg_input": "#0d1117",
-        "border": "#30363d",
-        "text_primary": "#f0f6fc",
-        "text_secondary": "#8b949e",
-        "text_muted": "#6e7681",
-        "tab_active_bg": "#21262d",
-        "tab_inactive_bg": "#161b22",
-        "tab_inactive_fg": "#8b949e",
-        "success": "#10b981",
-        "warning": "#f59e0b",
-        "danger": "#ef4444",
-        "btn_sec_bg": "#21262d",
-        "btn_sec_fg": "#c9d1d9",
-    },
-    "light": {
-        "name": "Açık Tema (Kurumsal Modern & Ferah)",
-        "bg_win": "#f6f8fa",
-        "bg_card": "#ffffff",
-        "bg_card_sub": "#f0f2f5",
-        "bg_input": "#ffffff",
-        "border": "#d0d7de",
-        "text_primary": "#1f2328",
-        "text_secondary": "#57606a",
-        "text_muted": "#8c959f",
-        "tab_active_bg": "#ffffff",
-        "tab_inactive_bg": "#eaeef2",
-        "tab_inactive_fg": "#57606a",
-        "success": "#16a34a",
-        "warning": "#d97706",
-        "danger": "#dc2626",
-        "btn_sec_bg": "#f0f2f5",
-        "btn_sec_fg": "#1f2328",
-    }
-}
-
-ACCENT_PALETTES = {
-    "emerald": {
-        "title": "🟢 Koyu Zümrüt Yeşili (Önerilen)",
-        "dark": {"accent": "#10b981", "accent_hover": "#059669", "accent_fg": "#ffffff", "tab_active_fg": "#34d399", "badge_bg": "#064e3b", "badge_fg": "#a7f3d0"},
-        "light": {"accent": "#059669", "accent_hover": "#047857", "accent_fg": "#ffffff", "tab_active_fg": "#059669", "badge_bg": "#ecfdf5", "badge_fg": "#065f46"}
-    },
-    "blue": {
-        "title": "🔵 Kraliyet Mavisi",
-        "dark": {"accent": "#3b82f6", "accent_hover": "#2563eb", "accent_fg": "#ffffff", "tab_active_fg": "#60a5fa", "badge_bg": "#1e3a8a", "badge_fg": "#bfdbfe"},
-        "light": {"accent": "#0969da", "accent_hover": "#0550ae", "accent_fg": "#ffffff", "tab_active_fg": "#0969da", "badge_bg": "#eff6ff", "badge_fg": "#1e40af"}
-    },
-    "indigo": {
-        "title": "🟣 Modern İndigo",
-        "dark": {"accent": "#818cf8", "accent_hover": "#6366f1", "accent_fg": "#ffffff", "tab_active_fg": "#a5b4fc", "badge_bg": "#312e81", "badge_fg": "#c7d2fe"},
-        "light": {"accent": "#4f46e5", "accent_hover": "#4338ca", "accent_fg": "#ffffff", "tab_active_fg": "#4f46e5", "badge_bg": "#eef2ff", "badge_fg": "#3730a3"}
-    },
-    "amber": {
-        "title": "🟠 Sıcak Kehribar",
-        "dark": {"accent": "#f59e0b", "accent_hover": "#d97706", "accent_fg": "#0f172a", "tab_active_fg": "#fbbf24", "badge_bg": "#78350f", "badge_fg": "#fde68a"},
-        "light": {"accent": "#d97706", "accent_hover": "#b45309", "accent_fg": "#ffffff", "tab_active_fg": "#d97706", "badge_bg": "#fffbeb", "badge_fg": "#92400e"}
-    },
-    "ruby": {
-        "title": "🔴 Yakut Kırmızısı",
-        "dark": {"accent": "#f43f5e", "accent_hover": "#e11d48", "accent_fg": "#ffffff", "tab_active_fg": "#fb7185", "badge_bg": "#881337", "badge_fg": "#fecdd3"},
-        "light": {"accent": "#dc2626", "accent_hover": "#b91c1c", "accent_fg": "#ffffff", "tab_active_fg": "#dc2626", "badge_bg": "#fee2e2", "badge_fg": "#991b1b"}
-    },
-    "graphite": {
-        "title": "⚪ Modern Grafit",
-        "dark": {"accent": "#94a3b8", "accent_hover": "#64748b", "accent_fg": "#0f172a", "tab_active_fg": "#cbd5e1", "badge_bg": "#334155", "badge_fg": "#cbd5e1"},
-        "light": {"accent": "#475569", "accent_hover": "#334155", "accent_fg": "#ffffff", "tab_active_fg": "#475569", "badge_bg": "#f1f5f9", "badge_fg": "#1e293b"}
-    }
-}
-
-def get_theme_dict(theme_name="dark", accent_key="emerald"):
-    theme_name = theme_name if theme_name in APP_BASE_THEMES else "dark"
-    accent_key = accent_key if accent_key in ACCENT_PALETTES else "emerald"
-    base = APP_BASE_THEMES[theme_name].copy()
-    acc = ACCENT_PALETTES[accent_key][theme_name]
-    base.update(acc)
-    base["accent_key"] = accent_key
-    base["theme_name"] = theme_name
-    return base
-
-# Backward-compatibility alias
-APP_THEMES = {
-    "dark": get_theme_dict("dark", "emerald"),
-    "light": get_theme_dict("light", "emerald")
-}
+install_dark_toplevel_hook()
 
 class VunoApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Vuno Çeviri - Görsel Alan & Canlı Ekran Çevirmeni")
-        self.root.geometry("640x580")
-        self.root.configure(bg="#0f111a")
-        self.root.minsize(600, 520)
+        self.root.geometry("920x640")
+        try:
+            self.root.configure(fg_color="#1b1b1b")
+        except Exception:
+            self.root.configure(bg="#1b1b1b")
+        self.root.minsize(860, 560)
         self.root.attributes("-topmost", True)
+
+        # Pencere / görev çubuğu simgesi (Vuno Çeviri logosu)
+        try:
+            apply_app_icon(self.root)
+        except Exception:
+            pass
 
         # Config & Engines
         self.config = load_config()
+        # Sansürsüz (18+) mod daima açık; arayüzde kapatma seçeneği yok.
+        if self.config.get("adult_mode") is not True:
+            self.config["adult_mode"] = True
+            save_config(self.config)
         self.ocr_engine = OCREngine()
         self.translator = TranslationManager(
             api_key=self.config.get("gemini_api_key", ""),
             default_engine=self.config.get("engine", "gemini_lite"),
-            adult_mode=self.config.get("adult_mode", True),
+            adult_mode=True,
             target_lang=self.config.get("target_lang", "tr"),
             groq_api_key=self.config.get("groq_api_key", ""),
             groq_model=self.config.get("groq_model", "llama-3.3-70b-versatile"),
@@ -213,9 +215,11 @@ class VunoApp:
             bg_shadow=self.config.get("subtitle_bg_shadow", False)
         )
         self.overlay.set_alpha(self.config.get("overlay_alpha", 0.95))
+        hide_from_taskbar(self.overlay.window)
 
         # Bubble (visual) translation overlay
         self.bubble_overlay = BubbleOverlay(self.root)
+        hide_from_taskbar(self.bubble_overlay.window)
         self.is_bubble_mode = False          # True when visual bubble translate is active
         self.bubble_translate_thread = None  # Background thread for Gemini Vision calls
 
@@ -269,8 +273,15 @@ class VunoApp:
         # Polling tick counter
         self._poll_tick_count = 0
 
+        # Oto-güncelleme durumu
+        self._update_checking = False
+
         # Auto-detect running game and load its profile on startup (after 1s)
         self.root.after(1000, self.auto_scan_and_load_game_profile)
+        self.root.after(50, lambda: (apply_app_icon(self.root), apply_dark_titlebar(self.root)))
+
+        # Açılışta sessiz güncelleme kontrolü (arayüz oturduktan sonra)
+        self.root.after(4000, lambda: self.check_updates_ui(silent=True))
 
         # If previous region exists, update status
         reg = self.config.get("region")
@@ -287,151 +298,132 @@ class VunoApp:
         t = self.get_theme_dict()
 
         # Header / Title Bar
-        self.header = tk.Frame(self.root, bg=t["bg_card"], height=50, bd=1, relief=tk.SOLID)
+        self.header = WFrame(self.root, fg_color=t["bg_card"], height=52, corner_radius=0)
         self.header.pack(fill=tk.X, side=tk.TOP)
 
-        self.title_lbl = tk.Label(
-            self.header, text="✦ VUNO ÇEVİRİ",
-            font=("Segoe UI", 13, "bold"), fg=t["accent"], bg=t["bg_card"]
+        self.title_lbl = WLabel(
+            self.header, text="VUNO ÇEVİRİ",
+            font=("Segoe UI", 16, "bold"), fg=t["text_primary"], bg=t["bg_card"]
         )
-        self.title_lbl.pack(side=tk.LEFT, padx=14, pady=10)
+        self.title_lbl.pack(side=tk.LEFT, padx=(16, 8), pady=12)
 
-        self.sub_lbl = tk.Label(
-            self.header, text="Görsel Alan & Canlı Ekran Çevirmeni",
-            font=("Segoe UI", 9), fg=t["text_secondary"], bg=t["bg_card"]
+        self.sub_lbl = WLabel(
+            self.header, text="Görsel alan ve canlı ekran çevirmeni",
+            font=("Segoe UI", 12), fg=t["text_secondary"], bg=t["bg_card"]
         )
-        self.sub_lbl.pack(side=tk.LEFT, pady=10)
+        self.sub_lbl.pack(side=tk.LEFT, pady=12)
 
-        # 18+ Adult mode indicator on top header
-        self.adult_var = tk.BooleanVar(value=self.config.get("adult_mode", True))
-        self.chk_adult = tk.Checkbutton(
-            self.header, text="🔞 Sansürsüz (18+)", variable=self.adult_var,
-            bg=t["bg_card"], fg=t["danger"], selectcolor=t["bg_input"],
-            activebackground=t["bg_card"], activeforeground=t["danger"],
-            font=("Segoe UI", 9, "bold"), cursor="hand2",
-            command=self.toggle_adult_mode
-        )
-        self.chk_adult.pack(side=tk.RIGHT, padx=14)
-
-        self.btn_tray = tk.Button(
-            self.header, text="🔕 Tepsiye Gizle",
+        self.btn_tray = WButton(
+            self.header, text="Tepsiye Gizle",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=8, pady=3,
-            cursor="hand2", command=self.hide_to_tray
+            font=("Segoe UI", 12), command=self.hide_to_tray
         )
-        self.btn_tray.pack(side=tk.RIGHT, padx=(0, 6))
+        self.btn_tray.pack(side=tk.RIGHT, padx=(0, 12), pady=10)
+
+        self.btn_menu = WButton(
+            self.header, text="☰",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 14), command=self._popup_header_menu
+        )
+        self.btn_menu.pack(side=tk.RIGHT, padx=(0, 6), pady=10)
 
         # Main Card Container
-        self.main_card = tk.Frame(self.root, bg=t["bg_win"])
-        self.main_card.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
+        self.main_card = WFrame(self.root, fg_color=t["bg_win"])
+        self.main_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
 
-        # 1. Modern Unified Action Card
-        self.action_card = tk.Frame(self.main_card, bg=t["bg_card"], bd=1, relief=tk.SOLID)
-        self.action_card.pack(fill=tk.X, pady=(0, 6), padx=1)
+        # 1. Unified action surface
+        self.action_card = WFrame(self.main_card, bg=t["bg_card"], card=True)
+        self.action_card.pack(fill=tk.X, pady=(0, 8))
         self.reg_frame = self.action_card
         self.action_frame = self.action_card
 
-        # Row 1: Primary Actions (Çeviri, Dublaj, Bölge Seçimi, Takip, Oyun Profili)
-        self.act_row1 = tk.Frame(self.action_card, bg=t["bg_card"])
-        self.act_row1.pack(fill=tk.X, padx=10, pady=(8, 4))
+        # Row 1: Primary Actions
+        self.act_row1 = WFrame(self.action_card, bg=t["bg_card"])
+        self.act_row1.pack(fill=tk.X, padx=12, pady=(12, 4))
         self.reg_inner = self.act_row1
 
-        self.btn_auto = tk.Button(
-            self.act_row1, text="▶ Canlı Çeviriyi Başlat (F8)",
+        self.btn_auto = WButton(
+            self.act_row1, text="Canlı Çeviriyi Başlat",
             bg=t["accent"], fg=t["accent_fg"], activebackground=t["accent_hover"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=12, pady=5,
-            cursor="hand2", command=self.toggle_auto_translate
+            font=("Segoe UI", 13, "bold"), command=self.toggle_auto_translate
         )
-        self.btn_auto.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_auto.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_dubbing_live = tk.Button(
-            self.act_row1, text="🎙️ Sadece Dublaj",
-            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=10, pady=5,
-            cursor="hand2", command=self.toggle_live_dubbing
+        self.btn_dubbing_live = WButton(
+            self.act_row1, text="Sadece Dublaj",
+            bg=t["btn_sec_bg"], fg=t["text_primary"], activebackground=t["border"],
+            font=("Segoe UI", 12, "bold"), command=self.toggle_live_dubbing
         )
         self.btn_dubbing_live.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_select = tk.Button(
-            self.act_row1, text="🎯 Bölge Seç (F8)",
+        self.btn_select = WButton(
+            self.act_row1, text="Bölge Seç",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 9), bd=0, padx=8, pady=5,
-            cursor="hand2", command=self.trigger_select_region
+            font=("Segoe UI", 12), command=self.trigger_select_region
         )
-        self.btn_select.pack(side=tk.LEFT, padx=(0, 4))
+        self.btn_select.pack(side=tk.LEFT, padx=(0, 6))
 
-        self.btn_lock_win = tk.Button(
-            self.act_row1, text="🧲 Kilitle (F7)",
+        self.btn_lock_win = WButton(
+            self.act_row1, text="Kilitle",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 9), bd=0, padx=8, pady=5,
-            cursor="hand2", command=self.trigger_select_window
+            font=("Segoe UI", 12), command=self.trigger_select_window
         )
-        self.btn_lock_win.pack(side=tk.LEFT, padx=(0, 4))
+        self.btn_lock_win.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.btn_unlock_win = tk.Button(
-            self.act_row1, text="🔓",
-            bg=t["danger"], fg="#FFFFFF", activebackground="#dc2626",
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=2,
-            cursor="hand2", command=self.unlock_window
+        self.btn_unlock_win = WButton(
+            self.act_row1, text="Kilit Aç",
+            bg=t["danger"], fg="#ffffff", activebackground="#dc2626",
+            font=("Segoe UI", 12, "bold"), command=self.unlock_window
         )
 
         self.sticky_var = tk.BooleanVar(value=self.config.get("sticky_window", True))
-        self.chk_sticky = tk.Checkbutton(
-            self.act_row1, text="Takip Et", variable=self.sticky_var,
-            bg=t["bg_card"], fg=t["text_secondary"], selectcolor=t["bg_input"],
-            activebackground=t["bg_card"], activeforeground=t["accent"],
-            font=("Segoe UI", 8), cursor="hand2",
+        self.chk_sticky = WCheck(
+            self.act_row1, text="Takip et", variable=self.sticky_var,
+            fg=t["text_secondary"], font=("Segoe UI", 12),
             command=self.toggle_sticky_mode
         )
-        self.chk_sticky.pack(side=tk.LEFT, padx=(2, 6))
+        self.chk_sticky.pack(side=tk.LEFT, padx=(4, 6))
 
-        # Active Game Profile Badge on far right
         cur_prof = self.config.get("active_profile", "A Ren'Py Game")
         disp_prof = (cur_prof[:14] + "..") if len(cur_prof) > 14 else cur_prof
-        self.btn_profile_badge = tk.Button(
-            self.act_row1, text=f"🎮 {disp_prof}",
+        self.btn_profile_badge = WButton(
+            self.act_row1, text=disp_prof,
             bg=t["badge_bg"], fg=t["badge_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=1, relief=tk.SOLID, padx=8, pady=3,
-            cursor="hand2", command=self.open_dubbing_modal
+            font=("Segoe UI", 12, "bold"), command=self.open_dubbing_modal
         )
         self.btn_profile_badge.pack(side=tk.RIGHT)
 
-        # Row 2: Secondary Quick Tools (TTS, Narrator, Language, History, Cast, Font)
-        self.act_row2 = tk.Frame(self.action_card, bg=t["bg_card"])
-        self.act_row2.pack(fill=tk.X, padx=10, pady=(2, 8))
+        # Row 2: voice, language, history, cast, font
+        self.act_row2 = WFrame(self.action_card, bg=t["bg_card"])
+        self.act_row2.pack(fill=tk.X, padx=12, pady=(2, 6))
         self.act_inner = self.act_row2
 
-        # Left controls
         self.tts_var = tk.BooleanVar(value=self.config.get("tts_enabled", True))
-        self.chk_tts = tk.Checkbutton(
-            self.act_row2, text="🔊 Dublaj", variable=self.tts_var,
-            bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"],
-            activebackground=t["bg_card"], activeforeground=t["accent"],
-            font=("Segoe UI", 8, "bold"), cursor="hand2",
+        self.chk_tts = WCheck(
+            self.act_row2, text="Dublaj", variable=self.tts_var,
+            fg=t["text_primary"], font=("Segoe UI", 12, "bold"),
             command=self.toggle_tts
         )
-        self.chk_tts.pack(side=tk.LEFT, padx=(0, 4))
+        self.chk_tts.pack(side=tk.LEFT, padx=(0, 8))
 
-        self.lbl_narrator = tk.Label(
-            self.act_row2, text="👤", bg=t["bg_card"], fg=t["text_secondary"],
-            font=("Segoe UI", 8)
+        self.lbl_narrator = WLabel(
+            self.act_row2, text="Ses", bg=t["bg_card"], fg=t["text_secondary"],
+            font=("Segoe UI", 12)
         )
-        self.lbl_narrator.pack(side=tk.LEFT, padx=(2, 2))
+        self.lbl_narrator.pack(side=tk.LEFT, padx=(2, 6))
 
         cur_v_name = "Erkek" if self.config.get("narrator_gender", "male") == "male" else "Kadın"
         self.quick_voice_var = tk.StringVar(value=cur_v_name)
-        self.cb_quick_voice = ttk.Combobox(
-            self.act_row2, textvariable=self.quick_voice_var,
-            values=["Erkek", "Kadın"], state="readonly", width=5
+        self.cb_quick_voice = _combo(
+            self.act_row2, self.quick_voice_var, ["Erkek", "Kadın"], 110, self.on_quick_voice_change
         )
-        self.cb_quick_voice.pack(side=tk.LEFT, padx=(0, 6))
-        self.cb_quick_voice.bind("<<ComboboxSelected>>", self.on_quick_voice_change)
+        self.cb_quick_voice.pack(side=tk.LEFT, padx=(0, 10))
 
-        self.lbl_lang = tk.Label(
-            self.act_row2, text="🌍", bg=t["bg_card"], fg=t["text_secondary"],
-            font=("Segoe UI", 8)
+        self.lbl_lang = WLabel(
+            self.act_row2, text="Dil", bg=t["bg_card"], fg=t["text_secondary"],
+            font=("Segoe UI", 12)
         )
-        self.lbl_lang.pack(side=tk.LEFT, padx=(2, 2))
+        self.lbl_lang.pack(side=tk.LEFT, padx=(2, 6))
 
         from translator import SUPPORTED_LANGUAGES
         self.lang_display_map = {name: code for code, (name, _) in SUPPORTED_LANGUAGES.items()}
@@ -439,155 +431,147 @@ class VunoApp:
         cur_lang_code = self.config.get("target_lang", "tr")
         self.target_lang_var = tk.StringVar(value=self.inv_lang_display_map.get(cur_lang_code, "Türkçe"))
 
-        self.cb_target_lang = ttk.Combobox(
-            self.act_row2, textvariable=self.target_lang_var,
-            values=[name for code, (name, _) in SUPPORTED_LANGUAGES.items()],
-            state="readonly", width=7
+        self.cb_target_lang = _combo(
+            self.act_row2, self.target_lang_var,
+            [name for code, (name, _) in SUPPORTED_LANGUAGES.items()],
+            130, self.on_target_lang_change
         )
         self.cb_target_lang.pack(side=tk.LEFT, padx=(0, 8))
-        self.cb_target_lang.bind("<<ComboboxSelected>>", self.on_target_lang_change)
 
-        # Right tools
-        self.font_frame = tk.Frame(self.act_row2, bg=t["bg_card"])
-        self.font_frame.pack(side=tk.RIGHT, padx=(4, 0))
+        self.font_frame = WFrame(self.act_row2, bg=t["bg_card"])
+        self.font_frame.pack(side=tk.RIGHT)
 
-        self.btn_font_dec = tk.Button(
-            self.font_frame, text="-",
+        self.btn_font_dec = WButton(
+            self.font_frame, text="−",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=1,
-            cursor="hand2", command=lambda: self.adjust_font_size(-2)
+            font=("Segoe UI", 14, "bold"), command=lambda: self.adjust_font_size(-2)
         )
-        self.btn_font_dec.pack(side=tk.LEFT)
+        self.btn_font_dec.pack(side=tk.LEFT, padx=(0, 4))
 
         cur_font = self.config.get("font_size", 18)
-        self.lbl_font_size = tk.Label(
+        self.lbl_font_size = WLabel(
             self.font_frame, text=f"{cur_font}px",
-            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 8, "bold"), width=4
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 12, "bold")
         )
-        self.lbl_font_size.pack(side=tk.LEFT, padx=1)
+        self.lbl_font_size.pack(side=tk.LEFT, padx=4)
 
-        self.btn_font_inc = tk.Button(
+        self.btn_font_inc = WButton(
             self.font_frame, text="+",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=5, pady=1,
-            cursor="hand2", command=lambda: self.adjust_font_size(2)
+            font=("Segoe UI", 14, "bold"), command=lambda: self.adjust_font_size(2)
         )
         self.btn_font_inc.pack(side=tk.LEFT)
 
-        self.btn_toggle_overlay = tk.Button(
-            self.act_row2, text="💬 Altyazı",
-            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=2,
-            cursor="hand2", command=self.toggle_overlay
-        )
-        self.btn_toggle_overlay.pack(side=tk.RIGHT, padx=(0, 6))
+        self.act_row3 = WFrame(self.action_card, bg=t["bg_card"])
+        self.act_row3.pack(fill=tk.X, padx=12, pady=(0, 12))
 
-        self.btn_bubble = tk.Button(
-            self.act_row2, text="🖼 Sayfa (F9)",
+        self.btn_cast = WButton(
+            self.act_row3, text="Dublaj Masası",
+            bg=t["btn_sec_bg"], fg=t["text_primary"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.open_dubbing_modal
+        )
+        self.btn_cast.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_history = WButton(
+            self.act_row3, text="Geçmiş",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8), bd=0, padx=6, pady=2,
-            cursor="hand2", command=self.trigger_bubble_translate
+            font=("Segoe UI", 12), command=self.open_history
         )
-        self.btn_bubble.pack(side=tk.RIGHT, padx=(0, 4))
+        self.btn_history.pack(side=tk.LEFT, padx=(0, 6))
 
-        self.btn_clear_bubble = tk.Button(
-            self.act_row2, text="🧹",
+        self.btn_bubble = WButton(
+            self.act_row3, text="Sayfa",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.trigger_bubble_translate
+        )
+        self.btn_bubble.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_toggle_overlay = WButton(
+            self.act_row3, text="Altyazı",
+            bg=t["btn_sec_bg"], fg=t["text_primary"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.toggle_overlay
+        )
+        self.btn_toggle_overlay.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.btn_clear_bubble = WButton(
+            self.act_row3, text="Temizle",
             bg=t["btn_sec_bg"], fg=t["text_secondary"], activebackground=t["border"],
-            font=("Segoe UI", 8), bd=0, padx=4, pady=2,
-            cursor="hand2", command=self.clear_bubble_overlay
+            font=("Segoe UI", 12), command=self.clear_bubble_overlay
         )
 
-        self.btn_history = tk.Button(
-            self.act_row2, text="📜 Geçmiş (F10)",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
-            font=("Segoe UI", 8), bd=0, padx=6, pady=2,
-            cursor="hand2", command=self.open_history
+        # Region / dubbing strip
+        self.dub_info_frame = WFrame(self.main_card, bg=t["bg_card_sub"], card=True)
+        self.dub_info_frame.pack(fill=tk.X, pady=(0, 8))
+
+        self.lbl_region_info = WLabel(
+            self.dub_info_frame, text="Bölge henüz seçilmedi",
+            fg=t["text_secondary"], font=("Segoe UI", 12)
         )
-        self.btn_history.pack(side=tk.RIGHT, padx=(0, 4))
+        self.lbl_region_info.pack(side=tk.LEFT, padx=14, pady=8)
 
-        self.btn_cast = tk.Button(
-            self.act_row2, text="🎭 Dublaj Masası",
-            bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"],
-            font=("Segoe UI", 8, "bold"), bd=0, padx=6, pady=2,
-            cursor="hand2", command=self.open_dubbing_modal
-        )
-        self.btn_cast.pack(side=tk.RIGHT, padx=(0, 4))
-
-        # 2. Compact Status & Region Strip
-        self.dub_info_frame = tk.Frame(self.main_card, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
-        self.dub_info_frame.pack(fill=tk.X, pady=(0, 6), ipady=3)
-
-        self.lbl_region_info = tk.Label(
-            self.dub_info_frame, text="📍 Bölge henüz seçilmedi",
-            bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 8)
-        )
-        self.lbl_region_info.pack(side=tk.LEFT, padx=10)
-
-        self.lbl_dub_info = tk.Label(
+        self.lbl_dub_info = WLabel(
             self.dub_info_frame, text="",
-            bg=t["bg_card_sub"], fg=t["accent"], font=("Segoe UI", 8),
-            anchor=tk.E
+            fg=t["accent"], font=("Segoe UI", 12), anchor="e"
         )
-        self.lbl_dub_info.pack(side=tk.RIGHT, padx=10)
+        self.lbl_dub_info.pack(side=tk.RIGHT, padx=14, pady=8)
 
-        # 3. Modern Dialogue Feed
-        self.log_frame = tk.Frame(self.main_card, bg=t["bg_card"], bd=1, relief=tk.SOLID)
-        self.log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        # Dialogue feed
+        self.log_frame = WFrame(self.main_card, bg=t["bg_card"], card=True)
+        self.log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
 
-        self.log_title = tk.Frame(self.log_frame, bg=t["bg_card_sub"])
-        self.log_title.pack(fill=tk.X)
+        self.log_title = WFrame(self.log_frame, bg=t["bg_card"])
+        self.log_title.pack(fill=tk.X, padx=4, pady=(4, 0))
 
-        self.lbl_log_header = tk.Label(
-            self.log_title, text="💬 Canlı Diyalog Akışı",
-            bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 8, "bold")
+        self.lbl_log_header = WLabel(
+            self.log_title, text="Canlı diyalog",
+            fg=t["text_secondary"], font=("Segoe UI", 12, "bold")
         )
-        self.lbl_log_header.pack(side=tk.LEFT, padx=10, pady=4)
+        self.lbl_log_header.pack(side=tk.LEFT, padx=10, pady=6)
 
-        self.btn_clear_hist = tk.Button(
-            self.log_title, text="🧹 Geçmişi Sil",
-            bg=t["bg_card_sub"], fg=t["text_muted"], activebackground=t["border"],
-            bd=0, font=("Segoe UI", 8), cursor="hand2", padx=6, pady=2,
-            command=self.clear_history
+        self.btn_clear_hist = WButton(
+            self.log_title, text="Geçmişi sil",
+            bg=t["bg_card"], fg=t["text_muted"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.clear_history
         )
-        self.btn_clear_hist.pack(side=tk.RIGHT, padx=6)
+        self.btn_clear_hist.pack(side=tk.RIGHT, padx=8, pady=4)
 
-        self.btn_clear_log = tk.Button(
-            self.log_title, text="🗑️ Ekranı Temizle",
-            bg=t["bg_card_sub"], fg=t["text_muted"], activebackground=t["border"],
-            bd=0, font=("Segoe UI", 8), cursor="hand2", padx=6, pady=2,
-            command=self.clear_log_and_overlay
+        self.btn_clear_log = WButton(
+            self.log_title, text="Ekranı temizle",
+            bg=t["bg_card"], fg=t["text_muted"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.clear_log_and_overlay
         )
-        self.btn_clear_log.pack(side=tk.RIGHT, padx=2)
+        self.btn_clear_log.pack(side=tk.RIGHT, padx=2, pady=4)
 
         self.txt_log = tk.Text(
             self.log_frame, bg=t["bg_input"], fg=t["text_primary"],
             insertbackground=t["text_primary"],
-            font=("Segoe UI", 9), wrap=tk.WORD, bd=0,
-            padx=12, pady=8, height=5
+            font=("Segoe UI", 12), wrap=tk.WORD, bd=0,
+            highlightthickness=0, relief=tk.FLAT,
+            padx=14, pady=10, height=5
         )
-        self.txt_log.pack(fill=tk.BOTH, expand=True)
+        self.txt_log.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
         self._setup_log_tags(t)
-        self.txt_log.insert(tk.END, "Hazır. 'Bölge Seç (F8)' ile oyundaki konuşma alanını çerçeveleyin.\n", "meta")
+        self.txt_log.insert(tk.END, "Hazır. Bölge Seç ile oyundaki konuşma alanını çerçeveleyin.\n", "meta")
         self.txt_log.config(state=tk.DISABLED)
 
-        # 4. Settings & Motor Bar
-        self.settings_frame = tk.Frame(self.main_card, bg=t["bg_win"])
+        # Engine bar
+        self.settings_frame = WFrame(self.main_card, fg_color=t["bg_win"])
         self.settings_frame.pack(fill=tk.X)
 
-        self.lbl_engine = tk.Label(
-            self.settings_frame, text="Motor:",
-            bg=t["bg_win"], fg=t["text_secondary"], font=("Segoe UI", 9)
+        self.lbl_engine = WLabel(
+            self.settings_frame, text="Motor",
+            fg=t["text_secondary"], font=("Segoe UI", 12)
         )
-        self.lbl_engine.pack(side=tk.LEFT)
+        self.lbl_engine.pack(side=tk.LEFT, padx=(2, 8))
 
         engines = [
-            ("🚫 Çeviri Yok (Doğrudan Oku / Sadece Dublaj)", "none"),
-            ("🤖 Gemini 3.1 Flash-Lite (Google AI)", "gemini_lite"),
-            ("⚡ Groq Cloud LPU (Ultra Hızlı AI)", "groq"),
-            ("🎯 DeepL (Edebi & Kusursuz Dil)", "deepl"),
-            ("🌐 Microsoft Bing (Ücretsiz & Anahtarsız)", "bing"),
-            ("🏢 Microsoft Azure (2M Ücretsiz)", "azure"),
-            ("📦 MyMemory (Ücretsiz Web Yedeği)", "mymemory")
+            ("🚫 Çeviri Yok", "none"),
+            ("🤖 Gemini 3.1 Flash-Lite", "gemini_lite"),
+            ("⚡ Groq Cloud LPU", "groq"),
+            ("🎯 DeepL", "deepl"),
+            ("🌐 Microsoft Bing", "bing"),
+            ("🏢 Microsoft Azure", "azure"),
+            ("📦 MyMemory", "mymemory")
         ]
         self.engine_display_to_code = {name: val for name, val in engines}
         self.engine_code_to_display = {val: name for name, val in engines}
@@ -600,38 +584,34 @@ class VunoApp:
 
         cur_disp = self.engine_code_to_display.get(cur_engine, engines[0][0])
         self.engine_var = tk.StringVar(value=cur_disp)
-        self.cb_engine = ttk.Combobox(
-            self.settings_frame, textvariable=self.engine_var,
-            values=[name for name, val in engines],
-            state="readonly", width=31
+        self.cb_engine = _combo(
+            self.settings_frame, self.engine_var,
+            [name for name, val in engines], 360, self.on_engine_change
         )
         self.cb_engine.set(cur_disp)
-        self.cb_engine.pack(side=tk.LEFT, padx=6)
-        self.cb_engine.bind("<<ComboboxSelected>>", self.on_engine_change)
+        self.cb_engine.pack(side=tk.LEFT)
 
-        self.btn_settings = tk.Button(
-            self.settings_frame, text="⚙ Ayarlar & Tasarım",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], bd=0, padx=8, pady=4,
-            cursor="hand2", font=("Segoe UI", 8, "bold"),
-            command=self.open_settings_modal
+        self.btn_settings = WButton(
+            self.settings_frame, text="Ayarlar",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 12, "bold"), command=self.open_settings_modal
         )
         self.btn_settings.pack(side=tk.RIGHT)
 
-        self.btn_credits = tk.Button(
-            self.settings_frame, text="💳 Kredi Raporu",
-            bg=t["btn_sec_bg"], fg=t["accent"], bd=0, padx=8, pady=4,
-            cursor="hand2", font=("Segoe UI", 8, "bold"),
-            command=self.open_credit_report
+        self.btn_credits = WButton(
+            self.settings_frame, text="Kredi Raporu",
+            bg=t["btn_sec_bg"], fg=t["text_primary"], activebackground=t["border"],
+            font=("Segoe UI", 12), command=self.open_credit_report
         )
-        self.btn_credits.pack(side=tk.RIGHT, padx=(0, 4))
+        self.btn_credits.pack(side=tk.RIGHT, padx=(0, 8))
 
-        # Status Bar
-        self.status_bar = tk.Label(
-            self.root, text="● Hazır | F8: Bölge Seç | F9: Sayfayı Çevir | F10: Konuşma Geçmişi",
-            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 8),
-            anchor=tk.W, padx=12, pady=4
+        self.status_bar = WLabel(
+            self.root, bar=True,
+            text="Hazır    F8 bölge    F7 kilitle    F9 sayfa    F10 geçmiş",
+            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 11),
+            anchor="w"
         )
-        self.status_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        self.status_bar.pack(fill=tk.X, side=tk.BOTTOM, ipady=4)
 
     def _setup_log_tags(self, t=None):
         if not hasattr(self, "txt_log") or not self.txt_log.winfo_exists():
@@ -673,8 +653,18 @@ class VunoApp:
         clean_trans = translated.strip()
         self.txt_log.insert(tk.END, f"\"{clean_trans}\"\n\n", ("trans_text", "card_space"))
 
+        self._trim_log()
         self.txt_log.see(tk.END)
         self.txt_log.config(state=tk.DISABLED)
+
+    def _trim_log(self):
+        """Keep the live feed from growing without limit."""
+        try:
+            end = int(float(self.txt_log.index("end-1c")))
+            if end > 220:
+                self.txt_log.delete("1.0", f"{end - 160}.0")
+        except Exception:
+            pass
 
     def log(self, text):
         if not hasattr(self, "txt_log") or not self.txt_log.winfo_exists():
@@ -711,19 +701,12 @@ class VunoApp:
             return
 
         self.txt_log.insert(tk.END, f"• {clean_txt}\n", "system_msg")
+        self._trim_log()
         self.txt_log.see(tk.END)
         self.txt_log.config(state=tk.DISABLED)
 
     def set_status(self, text, color="#8892b0"):
         self.status_bar.config(text=text, fg=color)
-
-    def toggle_adult_mode(self):
-        val = self.adult_var.get()
-        self.config["adult_mode"] = val
-        save_config(self.config)
-        self.translator.set_adult_mode(val)
-        status_msg = "Açık (Sansürsüz Çeviri)" if val else "Kapalı (Standart Çeviri)"
-        self.log(f"🔞 18+ Yetişkin Modu: {status_msg}")
 
     def toggle_tts(self):
         val = self.tts_var.get()
@@ -1054,66 +1037,84 @@ class VunoApp:
         self.set_status(f"● Oyun Profili: {game_name}", "#00E5FF")
 
     def auto_scan_and_load_game_profile(self):
-        """Scans visible desktop windows to automatically detect running games and load their profile."""
+        """Scans visible desktop windows in a background thread to detect running games without stalling the UI."""
         if not self.config.get("auto_game_profile", False):
             return
         if getattr(self, "locked_hwnd", None) and user32.IsWindow(self.locked_hwnd):
             return
+        if getattr(self, "_scanning_profiles", False):
+            return
 
-        known_profiles = self.config.get("game_profiles", {})
+        known_profiles = dict(self.config.get("game_profiles", {}))
         if not known_profiles:
             return
 
-        found_match = [None, None, None]  # hwnd, title, game_key
+        try:
+            my_hwnd = self.root.winfo_id()
+        except Exception:
+            my_hwnd = 0
+        sticky_enabled = bool(self.sticky_var.get())
+        self._scanning_profiles = True
 
-        def enum_proc(hwnd, lparam):
-            if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
-                return True
-            length = user32.GetWindowTextLengthW(hwnd)
-            if length <= 2:
-                return True
-            buf = ctypes.create_unicode_buffer(length + 1)
-            user32.GetWindowTextW(hwnd, buf, length + 1)
-            win_title = buf.value.strip()
+        def _worker():
+            found_match = [None, None, None]  # hwnd, title, game_key
 
-            if self.is_ignored_window(win_title):
+            def enum_proc(hwnd, lparam):
+                if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 2:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                win_title = buf.value.strip()
+
+                if self.is_ignored_window(win_title):
+                    return True
+
+                if my_hwnd and (hwnd == my_hwnd or user32.GetAncestor(hwnd, GA_ROOT) == my_hwnd):
+                    return True
+
+                for p_name, p_data in known_profiles.items():
+                    if p_name == "Genel Profil" or self.is_ignored_window(p_name):
+                        continue
+                    p_title = p_data.get("title", p_name)
+                    if p_title.lower() == win_title.lower() or (len(p_title) >= 4 and p_title.lower() in win_title.lower()):
+                        r = RECT()
+                        user32.GetWindowRect(hwnd, ctypes.byref(r))
+                        ww, wh = r.right - r.left, r.bottom - r.top
+                        if ww > 200 and wh > 200:
+                            found_match[0] = hwnd
+                            found_match[1] = win_title
+                            found_match[2] = p_name
+                            return False
                 return True
 
-            my_hwnd = getattr(self.root, "winfo_id", lambda: 0)()
-            if my_hwnd and (hwnd == my_hwnd or user32.GetAncestor(hwnd, GA_ROOT) == my_hwnd):
-                return True
+            try:
+                EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+                user32.EnumWindows(EnumWindowsProc(enum_proc), 0)
+            except Exception:
+                pass
 
-            for p_name, p_data in known_profiles.items():
-                if p_name == "Genel Profil" or self.is_ignored_window(p_name):
-                    continue
-                p_title = p_data.get("title", p_name)
-                if p_title.lower() == win_title.lower() or (len(p_title) >= 4 and p_title.lower() in win_title.lower()):
+            def _apply():
+                self._scanning_profiles = False
+                hwnd, win_title, matched_game = found_match
+                if hwnd and matched_game and not (getattr(self, "locked_hwnd", None) and user32.IsWindow(self.locked_hwnd)):
                     r = RECT()
                     user32.GetWindowRect(hwnd, ctypes.byref(r))
-                    ww, wh = r.right - r.left, r.bottom - r.top
-                    if ww > 200 and wh > 200:
-                        found_match[0] = hwnd
-                        found_match[1] = win_title
-                        found_match[2] = p_name
-                        return False
-            return True
+                    win_rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
+                    self.switch_game_profile(matched_game, auto_apply_region=True)
+                    if sticky_enabled and self.sticky_var.get():
+                        prof_reg = self.config["game_profiles"][matched_game].get("region")
+                        self.lock_to_window(hwnd, win_title, win_rect, custom_region=prof_reg)
+                        self.log(f"🎯 Oyun Otomatik Algılandı: '{win_title}' -> Dublaj masası ve bölge otomatik yüklendi!")
 
-        try:
-            EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
-            user32.EnumWindows(EnumWindowsProc(enum_proc), 0)
-        except Exception:
-            pass
+            try:
+                self.root.after(0, _apply)
+            except Exception:
+                self._scanning_profiles = False
 
-        hwnd, win_title, matched_game = found_match
-        if hwnd and matched_game:
-            r = RECT()
-            user32.GetWindowRect(hwnd, ctypes.byref(r))
-            win_rect = (r.left, r.top, r.right - r.left, r.bottom - r.top)
-            self.switch_game_profile(matched_game, auto_apply_region=True)
-            if self.sticky_var.get():
-                prof_reg = self.config["game_profiles"][matched_game].get("region")
-                self.lock_to_window(hwnd, win_title, win_rect, custom_region=prof_reg)
-                self.log(f"🎯 Oyun Otomatik Algılandı: '{win_title}' -> Dublaj masası ve bölge otomatik yüklendi!")
+        threading.Thread(target=_worker, daemon=True).start()
 
     def lock_to_window(self, hwnd, title, win_rect, custom_region=None):
         wx, wy, ww, wh = win_rect
@@ -1260,12 +1261,13 @@ class VunoApp:
                 new_w = max(30, int(self.rel_ratio_w * cur_ww))
                 new_h = max(20, int(self.rel_ratio_h * cur_wh))
 
-            # Update region in memory and config
+            # Update region in memory. Disk write is debounced so dragging does not rewrite config.json.
             self.config["region"] = [new_x, new_y, new_w, new_h]
-            save_config(self.config)
+            self._schedule_config_save()
 
-            # Shift subtitle overlay smoothly to follow the window!
-            self.overlay.place_near_region(new_x, new_y, new_w, new_h)
+            # Position-only moves keep the existing subtitle bitmap; resize still redraws.
+            moved_only = abs(cur_ww - last_ww) <= 4 and abs(cur_wh - last_wh) <= 4
+            self.overlay.place_near_region(new_x, new_y, new_w, new_h, redraw=not moved_only)
 
             short_title = (self.locked_title[:18] + "..") if len(self.locked_title) > 18 else self.locked_title
             self.lbl_region_info.config(text=f"🧲 Kilit: [{short_title}] | {new_w}x{new_h}px", fg="#00E5FF")
@@ -1280,7 +1282,21 @@ class VunoApp:
                     self.auto_scan_and_load_game_profile()
         except Exception:
             pass
-        self.root.after(250, self._sticky_poll_tick)
+        interval = 250 if (self.sticky_var.get() and getattr(self, "locked_hwnd", None)) else 800
+        self.root.after(interval, self._sticky_poll_tick)
+
+    def _schedule_config_save(self):
+        job = getattr(self, "_config_save_job", None)
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._config_save_job = self.root.after(800, self._flush_config_save)
+
+    def _flush_config_save(self):
+        self._config_save_job = None
+        save_config(self.config)
 
     def on_region_selected(self, x, y, w, h):
         self.config["region"] = [x, y, w, h]
@@ -1304,6 +1320,7 @@ class VunoApp:
             self.lbl_region_info.config(text=f"📍 [{x}, {y}] | {w}x{h}px", fg="#00E5FF")
 
         self.overlay.place_near_region(x, y, w, h)
+        self.ocr_engine.reset_frame_signature()
         self.last_seen_text = ""
         self.recent_spoken_history.clear()
         self._last_spoken_tr = ""
@@ -1315,24 +1332,24 @@ class VunoApp:
     def toggle_overlay(self):
         if self.overlay.window.winfo_viewable():
             self.overlay.hide()
-            self.btn_toggle_overlay.config(text="💬 Altyazı: Kapalı", fg="#8892b0", bg="#1f2333")
+            self.btn_toggle_overlay.config(text="Altyazı kapalı", fg="#a6a6a6", bg="#333333")
             self.set_status("● Altyazı penceresi gizlendi", "#8892b0")
         else:
             self.overlay.show()
             self.overlay.update_text("✦ Vuno Canlı Altyazı Ekranı Devrede", "✦ Vuno Subtitle Window Active")
-            self.btn_toggle_overlay.config(text="💬 Altyazı: Açık", fg="#00E5FF", bg="#233554")
+            self.btn_toggle_overlay.config(text="Altyazı", fg="#f3f3f3", bg="#333333")
             self.set_status("● Altyazı penceresi gösteriliyor (Önizleme devrede)", "#00E5FF")
 
     def _create_tray_image(self):
-        """Generates a crisp 64x64 RGBA system tray icon with glowing cyan star/V glyph."""
-        img = Image.new('RGBA', (64, 64), color=(0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
-        # Background dark circular badge
-        draw.ellipse([4, 4, 60, 60], fill=(22, 25, 38, 255), outline=(0, 229, 255, 255), width=3)
-        # Glowing cyan 'V' letter
-        draw.line([(18, 20), (32, 46)], fill=(0, 229, 255, 255), width=5)
-        draw.line([(32, 46), (46, 20)], fill=(0, 229, 255, 255), width=5)
-        return img
+        """Tray icon uses the same transparent mascot as the app."""
+        try:
+            img = Image.open(resource_path(os.path.join("assets", "app_icon_ceviri.png"))).convert("RGBA")
+            return img.resize((64, 64), Image.Resampling.LANCZOS)
+        except Exception:
+            img = Image.new("RGBA", (64, 64), color=(0, 0, 0, 0))
+            draw = ImageDraw.Draw(img)
+            draw.rounded_rectangle((4, 4, 60, 60), radius=16, fill=(22, 163, 74, 255))
+            return img
 
     def setup_system_tray(self):
         """Initializes Windows System Tray icon with interactive controls."""
@@ -1372,6 +1389,10 @@ class VunoApp:
 
     def quit_app(self, icon=None, item=None):
         """Cleanly terminates the application, background tasks, and tray icon."""
+        try:
+            self._flush_config_save()
+        except Exception:
+            pass
         try:
             self.stop_auto_translate()
         except Exception:
@@ -1753,11 +1774,7 @@ class VunoApp:
                 self.tts.speak_async(translated, on_speak_info=on_speak, gender=final_gender, custom_rate=adapted_rate)
 
         except Exception as e:
-            try:
-                with open("debug.log", "a", encoding="utf-8") as f:
-                    f.write(f"[_apply_translation_result error]: {e}\n")
-            except Exception:
-                pass
+            paths.append_log(f"[_apply_translation_result error]: {e}")
 
     def toggle_auto_translate(self):
         if self.is_auto_running and not getattr(self, "is_dubbing_only_mode", False):
@@ -1812,7 +1829,7 @@ class VunoApp:
             self.overlay.clear()
             self.overlay.hide()
 
-            self.btn_dubbing_live.config(text="⏹️ Dublajı Durdur", bg=t["danger"], fg="#ffffff")
+            self.btn_dubbing_live.config(text="Dublajı Durdur", bg=t["danger"], fg="#ffffff")
             self.btn_auto.config(state="disabled")
             self.set_status("● Doğrudan Dublaj devrede (Türkçe altyazı dinleniyor...)", t["accent"])
             self.log("🎙️ Doğrudan Dublaj Başlatıldı (Film/Dizi Tek Sesli Dublajcı, Çeviri kapalı, Kesintisiz Sıralı Kuyruk devrede).")
@@ -1832,7 +1849,7 @@ class VunoApp:
                     self.engine_var.set(disp)
                 save_config(self.config)
 
-            self.btn_auto.config(text="⏹️ Çeviriyi Durdur", bg=t["danger"], fg="#ffffff")
+            self.btn_auto.config(text="Çeviriyi Durdur", bg=t["danger"], fg="#ffffff")
             self.btn_dubbing_live.config(state="disabled")
             self.set_status("● Canlı çeviri devrede (Diyalog bekleniyor...)", t["accent"])
             self.overlay.show()
@@ -1849,8 +1866,8 @@ class VunoApp:
         self.stop_event.set()
         self.last_seen_text = ""
         t = self.get_theme_dict()
-        self.btn_auto.config(text="▶ Canlı Çeviriyi Başlat (F8)", bg=t["accent"], fg=t["accent_fg"], state="normal")
-        self.btn_dubbing_live.config(text="🎙️ Sadece Dublaj", bg=t["btn_sec_bg"], fg=t["accent"], state="normal")
+        self.btn_auto.config(text="Canlı Çeviriyi Başlat", bg=t["accent"], fg=t["accent_fg"], state="normal")
+        self.btn_dubbing_live.config(text="Sadece Dublaj", bg=t["btn_sec_bg"], fg=t["text_primary"], state="normal")
         self.set_status("● İşlem durduruldu", t["text_secondary"])
 
         # Stop speech immediately
@@ -1865,6 +1882,7 @@ class VunoApp:
     def _auto_translate_loop(self):
         interval = max(0.25, self.config.get("auto_interval_ms", 350) / 1000.0)
         auto_clear_sec = self.config.get("auto_clear_sec", 6)
+        self.ocr_engine.reset_frame_signature()
 
         while not self.stop_event.is_set() and self.is_auto_running:
             try:
@@ -1884,8 +1902,8 @@ class VunoApp:
                             time.sleep(interval)
                             continue
 
-                img = self.ocr_engine.capture_region(region)
-                if img is None:
+                img = self.ocr_engine.capture_region(region, skip_unchanged=True)
+                if img is None or self.ocr_engine.is_unchanged(img):
                     time.sleep(interval)
                     continue
 
@@ -1904,33 +1922,17 @@ class VunoApp:
                 else:
                     ocr_lang = "en"
                 text = self.ocr_engine.extract_text(img, lang=ocr_lang, is_dubbing=is_dub)
-                try:
-                    with open("debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[OCR Scanned ({ocr_lang})]: '{text}' (last='{self.last_seen_text}')\n")
-                except Exception:
-                    pass
 
                 if text:
-                    # Video player noise filter (Türkçe Dublaj, Türkçe Altyazılı, Orijinal (Altyazısız), timecodes, etc.)
-                    if self.ocr_engine.is_player_control_line(text):
-                        time.sleep(interval)
-                        continue
-                    cleaned_text = self.ocr_engine.clean_dialogue_text(text, lang=ocr_lang)
-                    if not cleaned_text or self.ocr_engine.is_player_control_line(cleaned_text):
-                        time.sleep(interval)
-                        continue
-                    text = cleaned_text
-
                     # 1. Video subtitle fade-in / stabilization debounce:
                     # Subtitles in YouTube and video streams fade in over ~150ms. Scanning during fade-in
                     # captures incomplete translucent letters (e.g. 'thafsqititor', 'fuony').
                     # If this is the start of a new dialogue or a very short fragment, take a 120ms verification frame:
                     if is_dub and (not self.last_seen_text or len(text.split()) <= 2):
                         time.sleep(0.12)
-                        img2 = self.ocr_engine.capture_region(region)
-                        if img2:
+                        img2 = self.ocr_engine.capture_region(region, skip_unchanged=True)
+                        if img2 and not self.ocr_engine.is_unchanged(img2):
                             t2 = self.ocr_engine.extract_text(img2, lang=ocr_lang, is_dubbing=is_dub)
-                            t2 = self.ocr_engine.clean_dialogue_text(t2, lang=ocr_lang)
                             if t2 and len(t2) >= len(text):
                                 text = t2
                             elif not t2:
@@ -1988,11 +1990,6 @@ class VunoApp:
                         # Track Gemini usage (rough token estimate: ~1.3 tokens per character)
                         self._gemini_request_count = getattr(self, "_gemini_request_count", 0) + 1
                         self._gemini_total_tokens = getattr(self, "_gemini_total_tokens", 0) + int(len(text) * 1.3)
-                    try:
-                        with open("debug.log", "a", encoding="utf-8") as f:
-                            f.write(f"[Translated]: '{translated}'\n")
-                    except Exception:
-                        pass
 
                     if translated:
                         self.root.after(0, lambda o=text, t=translated: self._apply_translation_result(o, t))
@@ -2008,11 +2005,7 @@ class VunoApp:
                             self.tts.stop()
                         self.root.after(0, self.overlay.clear)
             except Exception as e:
-                try:
-                    with open("debug.log", "a", encoding="utf-8") as f:
-                        f.write(f"[AutoTranslate Loop Error]: {e}\n")
-                except Exception:
-                    pass
+                paths.append_log(f"[AutoTranslate Loop Error]: {e}")
 
             time.sleep(interval)
 
@@ -2040,7 +2033,7 @@ class VunoApp:
             return
 
         self.is_bubble_busy = True
-        self.btn_bubble.config(text="⏳ Çevriliyor...", bg="#4c1d95")
+        self.btn_bubble.config(text="Çevriliyor...", bg="#3a3a3a", fg="#f3f3f3")
         active_engine_name = self.engine_code_to_display.get(
             self.config.get("engine", "gemini_lite"), "Seçili Motor"
         ).split("(")[0].strip()  # sadece kısa adı al
@@ -2051,7 +2044,7 @@ class VunoApp:
             self._bubble_paused_auto = True
             self.stop_event.set()
             self.is_auto_running = False
-            self.btn_auto.config(text="▶ Canlı Çeviriyi Başlat", bg="#00E5FF", fg="#0a192f")
+            self.btn_auto.config(text="Canlı Çeviriyi Başlat", bg=self.get_theme_dict()["accent"], fg=self.get_theme_dict()["accent_fg"])
 
         threading.Thread(target=self._run_bubble_translate, daemon=True).start()
 
@@ -2059,7 +2052,7 @@ class VunoApp:
         """Ekrana çizilmiş olan konuşma balonlarını kapatır/temizler."""
         self.bubble_overlay.clear()
         self.is_bubble_busy = False
-        self.btn_bubble.config(text="🖼 Sayfayı Çevir (F9)", bg="#6d28d9", fg="#ffffff")
+        self.btn_bubble.config(text="Sayfa", bg=self.get_theme_dict()["btn_sec_bg"], fg=self.get_theme_dict()["btn_sec_fg"])
         self.set_status("● Balonlar gizlendi. Yeni sayfa için F9'a basın.", "#8892b0")
         self.log("🧹 Ekrandaki konuşma balonları temizlendi.")
 
@@ -2093,7 +2086,7 @@ class VunoApp:
             if img is None:
                 def on_cap_fail():
                     self.is_bubble_busy = False
-                    self.btn_bubble.config(text="🖼 Sayfayı Çevir (F9)", bg="#6d28d9", fg="#ffffff")
+                    self.btn_bubble.config(text="Sayfa", bg=self.get_theme_dict()["btn_sec_bg"], fg=self.get_theme_dict()["btn_sec_fg"])
                     self.log("⚠️ Ekran görüntüsü yakalanamadı.")
                 self.root.after(0, on_cap_fail)
                 return
@@ -2127,7 +2120,7 @@ class VunoApp:
 
             def apply_bubbles():
                 self.is_bubble_busy = False
-                self.btn_bubble.config(text="🖼 Sayfayı Çevir (F9)", bg="#6d28d9", fg="#ffffff")
+                self.btn_bubble.config(text="Sayfa", bg=self.get_theme_dict()["btn_sec_bg"], fg=self.get_theme_dict()["btn_sec_fg"])
 
                 if bubbles:
                     n = len(bubbles)
@@ -2166,7 +2159,7 @@ class VunoApp:
         except Exception as e:
             def show_err():
                 self.is_bubble_busy = False
-                self.btn_bubble.config(text="🖼 Sayfayı Çevir (F9)", bg="#6d28d9", fg="#ffffff")
+                self.btn_bubble.config(text="Sayfa", bg=self.get_theme_dict()["btn_sec_bg"], fg=self.get_theme_dict()["btn_sec_fg"])
                 self.log(f"⚠️ Görsel Çeviri hatası: {type(e).__name__}: {e}")
                 self.set_status("⚠️ Hata oluştu.", "#ff5555")
             self.root.after(0, show_err)
@@ -2180,13 +2173,14 @@ class VunoApp:
         """Opens a styled credit/quota report popup for all active API services."""
         import datetime
         modal = tk.Toplevel(self.root)
-        modal.title("💳 API Kredi & Kota Raporu")
-        modal.geometry("540x560")
+        modal.title("Kredi Raporu")
+        modal.geometry("640x680")
         t = self.get_theme_dict()
         modal.configure(bg=t["bg_win"])
         modal.attributes("-topmost", True)
         modal.grab_set()
         modal.resizable(False, False)
+        apply_app_icon(modal)
 
         BG = t["bg_win"]
         CARD = t["bg_card"]
@@ -2201,28 +2195,23 @@ class VunoApp:
         TEXT = t["text_primary"]
         BG_SUB = t["bg_card_sub"]
 
-        # ── Header ──────────────────────────────────────────────────────────────
-        hdr = tk.Frame(modal, bg=t["bg_card"], pady=12, bd=1, relief=tk.SOLID)
+        hdr = WFrame(modal, bg=t["bg_card"], height=64, corner_radius=0)
         hdr.pack(fill=tk.X)
-        tk.Label(hdr, text="💳  API Kredi & Kota Raporu", bg=t["bg_card"], fg=CYAN,
-                 font=("Segoe UI", 13, "bold")).pack()
-        tk.Label(hdr, text=f"Güncel Zaman: {datetime.datetime.now().strftime('%d.%m.%Y %H:%M:%S')}",
-                 bg=t["bg_card"], fg=MUTED, font=("Segoe UI", 8)).pack()
+        WLabel(hdr, text="Kredi Raporu", fg=t["text_primary"], font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=16, pady=(10, 0))
+        WLabel(
+            hdr,
+            text=datetime.datetime.now().strftime("%d.%m.%Y %H:%M"),
+            fg=MUTED, font=("Segoe UI", 12)
+        ).pack(anchor="w", padx=16, pady=(0, 8))
 
         # ── Scrollable body ──────────────────────────────────────────────────────
         body = tk.Frame(modal, bg=BG)
         body.pack(fill=tk.BOTH, expand=True, padx=14, pady=8)
 
         def make_card(parent, title, color=CYAN):
-            outer = tk.Frame(parent, bg=BORDER, bd=1, relief=tk.SOLID)
-            outer.pack(fill=tk.X, pady=5)
-            inner = tk.Frame(outer, bg=CARD, padx=12, pady=10)
-            inner.pack(fill=tk.X)
-            tk.Label(inner, text=title, bg=CARD, fg=color,
-                     font=("Segoe UI", 9, "bold")).pack(anchor=tk.W)
-            sep = tk.Frame(inner, bg=BORDER, height=1)
-            sep.pack(fill=tk.X, pady=(3, 6))
-            return inner
+            card = WCard(parent, text=title, bg=CARD, fg=color)
+            card.pack(fill=tk.X, pady=6, padx=2)
+            return card
 
         def row(parent, label, value, val_color=None):
             f = tk.Frame(parent, bg=CARD)
@@ -2270,7 +2259,7 @@ class VunoApp:
                         try:
                             import requests as _req
                             r2 = _req.get("https://api.elevenlabs.io/v1/user/subscription",
-                                          headers={"xi-api-key": el_key}, timeout=4, verify=False)
+                                          headers={"xi-api-key": el_key}, timeout=4)
                             if r2.status_code == 200:
                                 d = r2.json()
                                 reset_ts = d.get("next_character_count_reset_unix", 0)
@@ -2297,10 +2286,12 @@ class VunoApp:
                             # Session usage
                             sess_total = getattr(self.tts, "total_session_credits", 0)
                             row(eleven_card, "Bu Oturumda Harcanan:", f"{sess_total:,} karakter", ORANGE)
-                        modal.after(0, update_ui)
+                            if modal.winfo_exists():
+                                modal.after(0, lambda: modal.winfo_exists() and update_ui())
                     else:
-                        modal.after(0, lambda: lbl_el_status.config(
-                            text="❌ API'e ulaşılamadı. Anahtar geçersiz veya bağlantı yok.", fg=RED))
+                        if modal.winfo_exists():
+                            modal.after(0, lambda: lbl_el_status.winfo_exists() and lbl_el_status.config(
+                                text="❌ API'e ulaşılamadı. Anahtar geçersiz veya bağlantı yok.", fg=RED))
 
                 threading.Thread(target=fetch_eleven, daemon=True).start()
             else:
@@ -2384,7 +2375,7 @@ class VunoApp:
             def fetch_deepl_live():
                 try:
                     endpoint = "https://api-free.deepl.com/v2/usage" if active_key.endswith(":fx") else "https://api.deepl.com/v2/usage"
-                    resp = requests.get(endpoint, headers={"Authorization": f"DeepL-Auth-Key {active_key}"}, timeout=4, verify=False)
+                    resp = requests.get(endpoint, headers={"Authorization": f"DeepL-Auth-Key {active_key}"}, timeout=4)
                     if resp.status_code == 200:
                         d = resp.json()
                         used = d.get("character_count", 0)
@@ -2397,11 +2388,16 @@ class VunoApp:
                             row(gem_card, "Aylık Toplam Limit:", f"{limit:,}", MUTED)
                             row(gem_card, "Kalan Karakter Kotası:", f"{rem:,}", GREEN if rem > 50000 else ORANGE)
                             bar(gem_card, used, limit)
-                        modal.after(0, update_dl)
+                        if modal.winfo_exists():
+                            modal.after(0, lambda: modal.winfo_exists() and update_dl())
                     else:
-                        modal.after(0, lambda: lbl_dl_status.config(text=f"❌ DeepL API Hatası ({resp.status_code}): {resp.text[:60]}", fg=RED))
+                        if modal.winfo_exists():
+                            err_txt = f"❌ DeepL API Hatası ({resp.status_code}): {resp.text[:60]}"
+                            modal.after(0, lambda m=err_txt: lbl_dl_status.winfo_exists() and lbl_dl_status.config(text=m, fg=RED))
                 except Exception as ex:
-                    modal.after(0, lambda: lbl_dl_status.config(text=f"❌ DeepL bağlantı hatası: {str(ex)[:40]}", fg=RED))
+                    if modal.winfo_exists():
+                        err_txt = f"❌ DeepL bağlantı hatası: {str(ex)[:40]}"
+                        modal.after(0, lambda m=err_txt: lbl_dl_status.winfo_exists() and lbl_dl_status.config(text=m, fg=RED))
 
             threading.Thread(target=fetch_deepl_live, daemon=True).start()
 
@@ -2445,13 +2441,13 @@ class VunoApp:
             row(gtts_card, "Durum:", "Aktif değil.", MUTED)
 
         # ── Close Button ─────────────────────────────────────────────────────────
-        tk.Button(
-            modal, text="✕  Kapat",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["btn_sec_bg"],
-            activeforeground=t["accent"],
-            font=("Segoe UI", 9, "bold"), bd=0, padx=20, pady=7,
-            cursor="hand2", command=modal.destroy
-        ).pack(pady=(0, 14))
+        WButton(
+            modal, text="Kapat",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], activebackground=t["border"],
+            font=("Segoe UI", 12, "bold"), command=modal.destroy
+        ).pack(side=tk.BOTTOM, pady=12)
+        _reveal_dark_toplevel(modal)
+        apply_dark_titlebar(modal)
 
     def apply_theme(self, theme_name=None, accent_name=None):
         theme_name = theme_name or self.config.get("theme", "dark")
@@ -2460,21 +2456,18 @@ class VunoApp:
         self.config["accent_color"] = accent_name
         t = get_theme_dict(theme_name, accent_name)
         try:
-            self.root.configure(bg=t["bg_win"])
+            if isinstance(self.root, ctk.CTk):
+                self.root.configure(fg_color=t["bg_win"])
+            else:
+                self.root.configure(bg=t["bg_win"])
             
             # Header
             if hasattr(self, "header") and self.header.winfo_exists():
                 self.header.configure(bg=t["bg_card"], bd=1, relief=tk.SOLID)
             if hasattr(self, "title_lbl") and self.title_lbl.winfo_exists():
-                self.title_lbl.configure(bg=t["bg_card"], fg=t["accent"])
+                self.title_lbl.configure(bg=t["bg_card"], fg=t["text_primary"])
             if hasattr(self, "sub_lbl") and self.sub_lbl.winfo_exists():
                 self.sub_lbl.configure(bg=t["bg_card"], fg=t["text_secondary"])
-            if hasattr(self, "chk_adult") and self.chk_adult.winfo_exists():
-                self.chk_adult.configure(
-                    bg=t["bg_card"], fg=t["danger"],
-                    selectcolor=t["bg_input"], activebackground=t["bg_card"],
-                    activeforeground=t["danger"]
-                )
             if hasattr(self, "btn_tray") and self.btn_tray.winfo_exists():
                 self.btn_tray.configure(
                     bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
@@ -2512,6 +2505,8 @@ class VunoApp:
                 self.action_frame.configure(bg=t["bg_card"], fg=t["text_primary"], bd=1, relief=tk.SOLID)
             if hasattr(self, "act_inner") and self.act_inner.winfo_exists():
                 self.act_inner.configure(bg=t["bg_card"])
+            if hasattr(self, "act_row3") and self.act_row3.winfo_exists():
+                self.act_row3.configure(bg=t["bg_card"])
             if hasattr(self, "btn_auto") and self.btn_auto.winfo_exists():
                 if self.is_auto_running and not getattr(self, "is_dubbing_only_mode", False):
                     self.btn_auto.configure(bg=t["danger"], fg="#ffffff", activebackground="#dc2626")
@@ -2565,9 +2560,9 @@ class VunoApp:
             if hasattr(self, "lbl_log_header") and self.lbl_log_header.winfo_exists():
                 self.lbl_log_header.configure(bg=t["bg_card_sub"], fg=t["text_secondary"])
             if hasattr(self, "btn_clear_hist") and self.btn_clear_hist.winfo_exists():
-                self.btn_clear_hist.configure(bg=t["bg_card_sub"], fg=t["danger"], activebackground=t["border"])
+                self.btn_clear_hist.configure(bg=t["bg_card"], fg=t["text_muted"], activebackground=t["border"])
             if hasattr(self, "btn_clear_log") and self.btn_clear_log.winfo_exists():
-                self.btn_clear_log.configure(bg=t["bg_card_sub"], fg=t["danger"], activebackground=t["border"])
+                self.btn_clear_log.configure(bg=t["bg_card"], fg=t["text_muted"], activebackground=t["border"])
             if hasattr(self, "txt_log") and self.txt_log.winfo_exists():
                 self.txt_log.configure(
                     bg=t["bg_input"], fg=t["text_primary"],
@@ -2589,8 +2584,418 @@ class VunoApp:
                 self.status_bar.configure(bg=t["bg_card"], fg=t["text_secondary"])
 
             self._setup_log_tags(t)
+            accent = t.get("accent", "#4cc2ff")
+            hover = t.get("accent_hover", accent)
+            for chk in (getattr(self, "chk_sticky", None), getattr(self, "chk_tts", None)):
+                if chk is not None and chk.winfo_exists():
+                    chk.configure(fg_color=accent, hover_color=hover, checkmark_color=t["bg_win"])
+            self._restyle_combos(t)
         except Exception as e:
             print(f"[apply_theme error]: {e}")
+
+    def _restyle_combos(self, t):
+        for cb in (getattr(self, "cb_quick_voice", None), getattr(self, "cb_target_lang", None), getattr(self, "cb_engine", None)):
+            if cb is None:
+                continue
+            try:
+                cb.configure(
+                    fg_color=t["bg_input"],
+                    border_color=t["border"],
+                    button_color=t["btn_sec_bg"],
+                    button_hover_color=t["border"],
+                    dropdown_fg_color=t["bg_card"],
+                    dropdown_text_color=t["text_primary"],
+                    dropdown_hover_color=t["bg_card_sub"],
+                    text_color=t["text_primary"],
+                )
+            except Exception:
+                pass
+
+    def _popup_header_menu(self):
+        """Header'daki ☰ butonundan temalı açılır menüyü gösterir."""
+        t = self.get_theme_dict()
+        menu = tk.Menu(
+            self.root, tearoff=0,
+            bg=t["bg_card"], fg=t["text_primary"],
+            activebackground=t["accent"], activeforeground=t["accent_fg"],
+            bd=1, relief=tk.SOLID, font=("Segoe UI", 9),
+        )
+        menu.add_command(label="🔄   Güncellemeyi Kontrol Et",
+                         command=lambda: self.check_updates_ui(silent=False))
+        menu.add_command(label="📜   Lisans & Gizlilik Politikası",
+                         command=self.show_about)
+        menu.add_separator()
+        menu.add_command(label=f"ℹ️   Hakkında  •  v{APP_VERSION}",
+                         command=self.show_about)
+        x = self.btn_menu.winfo_rootx()
+        y = self.btn_menu.winfo_rooty() + self.btn_menu.winfo_height()
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def _show_eula_modal(self, parent=None):
+        """EULA sözleşme metnini gösteren modal pencere."""
+        t = self.get_theme_dict()
+        p = parent or self.root
+        dlg = tk.Toplevel(p)
+        dlg.title("Son Kullanıcı Lisans Sözleşmesi (EULA) — Vuno Çeviri")
+        dlg.geometry("580x520")
+        dlg.configure(bg=t["bg_win"])
+        dlg.attributes("-topmost", True)
+        dlg.grab_set()
+
+        hdr = tk.Frame(dlg, bg=t["bg_card"], height=48, bd=1, relief=tk.SOLID)
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text="📜  Son Kullanıcı Lisans Sözleşmesi (EULA)", bg=t["bg_card"], fg=t["accent"],
+                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=14, pady=10)
+
+        txt_frame = tk.Frame(dlg, bg=t["bg_win"])
+        txt_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
+
+        txt = tk.Text(txt_frame, bg=t["bg_card"], fg=t["text_primary"],
+                      font=("Segoe UI", 9), wrap=tk.WORD, bd=1, relief=tk.SOLID, padx=10, pady=10)
+        sb = tk.Scrollbar(txt_frame, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        eula_text = """VUNO ÇEVİRİ - SON KULLANICI LİSANS SÖZLEŞMESİ (EULA)
+Geliştirici: Vunera • Sürüm: 1.0 • Lisans: Tescilli Ücretsiz Yazılım (Freeware)
+Web: https://www.vunera.info/ceviri
+
+1. LİSANS TANIMI VE KULLANIM HAKKI (ÜCRETSİZ / FREEWARE)
+Vuno Çeviri, Vunera tarafından kullanıcılara tamamen ÜCRETSİZ (Freeware) olarak sunulan tescilli (kapalı kaynak) bir canlı ekran çeviri ve yapay zeka dublaj yazılımıdır. Kişisel eğlence, görsel roman ve oyun çevirisi amacıyla Windows uyumlu cihazlarda çalıştırılabilir.
+
+2. MÜLKİYET VE FİKRİ MÜLKİYET HAKLARI (KAPALI KAYNAK)
+Yazılımın kaynak kodları, derlenmiş dosyaları, arayüz tasarımları, dublaj eşleştirme algoritmaları ve tüm fikri mülkiyet hakları münhasıran Vunera'ya aittir. Yazılım satılmamakta, yalnızca lisanslanmaktadır.
+
+3. KISITLAMALAR
+Kullanıcılar yazılımı tersine mühendisliğe tabi tutamaz (reverse engineering), decompile edemez, kaynak kodlarını ayrıştıramaz ve ticari bir bedel karşılığında satamaz veya kiralayamaz.
+
+4. EKRAN GÖRÜNTÜSÜ VE METİN GİZLİLİĞİ (LOCAL-FIRST OCR)
+Vuno Çeviri, ekranınızda belirlediğiniz alanları yalnızca anlık metin okuma (OCR) amacıyla yerel bellek (RAM) üzerinden tarar. Ekran görüntüleri diske veya uzak sunuculara kesinlikle kaydedilmez. OCR işlemi cihazınızdaki yerel Windows kütüphaneleri (Windows.Media.Ocr) ile yerel yürütülür. Kişisel API anahtarlarınız (BYOK) yalnızca yerel cihazınızda saklanır.
+
+5. ÜÇÜNCÜ TARAF OYUN, İÇERİK VE ÇEVİRİ SORUMLULUK REDDİ
+Vuno Çeviri bağımsız bir yardımcı araçtır (utility). Çevrilen veya seslendirilen üçüncü taraf görsel roman ve oyunların tüm fikri mülkiyeti orijinal hak sahiplerine aittir. Vunera bu oyunlar üzerinde hiçbir hak iddia etmez.
+
+6. GARANTİ REDDİ (AS-IS)
+Bu yazılım "olduğu gibi" (AS-IS) sağlanmaktadır. Çeviri doğruluğu, ses sentezi kalitesi ve oyun uyumluluğu dâhil olmak üzere hiçbir açık veya zımni garanti verilmemektedir.
+
+7. SORUMLULUĞUN SINIRLANDIRILMASI
+Vunera, yazılımın kullanımından veya kullanılamamasından doğabilecek hiçbir doğrudan veya dolaylı zarardan sorumlu tutulamaz.
+
+8. ÜÇÜNCÜ TARAF BİLEŞENLER
+Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisansları THIRD_PARTY_LICENSES dosyasında belirtilmiştir."""
+
+        txt.insert("1.0", eula_text)
+        txt.configure(state=tk.DISABLED)
+
+        b_bar = tk.Frame(dlg, bg=t["bg_card"], height=46, bd=1, relief=tk.SOLID)
+        b_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        WButton(b_bar, text="Web Sayfasında Oku", bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
+                  font=("Segoe UI", 9), bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
+                  command=lambda: webbrowser.open("https://www.vunera.info/ceviri/privacy")).pack(side=tk.LEFT, padx=14, pady=8)
+        WButton(b_bar, text="Kapat", bg=t["accent"], fg=t["accent_fg"],
+                  font=("Segoe UI", 9, "bold"), bd=0, padx=16, pady=4, cursor="hand2",
+                  command=dlg.destroy).pack(side=tk.RIGHT, padx=14, pady=8)
+
+    def _show_third_party_modal(self, parent=None):
+        """Üçüncü taraf açık kaynak lisanslarını gösteren modal."""
+        t = self.get_theme_dict()
+        p = parent or self.root
+        dlg = tk.Toplevel(p)
+        dlg.title("Üçüncü Taraf Açık Kaynak Lisansları — Vuno Çeviri")
+        dlg.geometry("560x480")
+        dlg.configure(bg=t["bg_win"])
+        dlg.attributes("-topmost", True)
+        dlg.grab_set()
+
+        hdr = tk.Frame(dlg, bg=t["bg_card"], height=48, bd=1, relief=tk.SOLID)
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text="📦  Üçüncü Taraf Açık Kaynak Paketleri", bg=t["bg_card"], fg=t["accent"],
+                 font=("Segoe UI", 11, "bold")).pack(side=tk.LEFT, padx=14, pady=10)
+
+        txt_frame = tk.Frame(dlg, bg=t["bg_win"])
+        txt_frame.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
+
+        txt = tk.Text(txt_frame, bg=t["bg_card"], fg=t["text_primary"],
+                      font=("Segoe UI", 9), wrap=tk.WORD, bd=1, relief=tk.SOLID, padx=10, pady=10)
+        sb = tk.Scrollbar(txt_frame, command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+        tp_text = """Vuno Çeviri aşağıdaki açık kaynaklı kütüphanelerden faydalanmaktadır:
+
+1. mss (MIT License)
+   Copyright (c) Mickaël 'Tiger-222' Schoentgen
+   Yüksek performanslı ekran görüntüsü yakalama motoru.
+
+2. winocr (MIT License)
+   Copyright (c) winocr contributors
+   Windows yerel optik karakter tanıma (OCR) arayüzü.
+
+3. deep-translator (MIT License)
+   Copyright (c) Nidhal Baccouri
+   Google & DeepL çeviri köprüsü.
+
+4. edge-tts (GNU LGPL v3.0)
+   Copyright (c) rany2
+   Microsoft Edge doğal ses sentezi istemcisi. Değiştirilmeden dinamik modül olarak çağrılır.
+
+5. pystray (GNU LGPL v3.0)
+   Copyright (c) Moses Palmér
+   Windows sistem tepsisi (system tray) entegrasyonu.
+
+6. google-genai (Apache License 2.0)
+   Copyright (c) Google LLC
+   Google Gemini AI resmi Python istemcisi.
+
+7. Pillow (HPND / MIT-like)
+   Copyright (c) Jeffrey A. Clark (Alex) and contributors
+   Görüntü işleme kütüphanesi.
+
+8. numpy (BSD 3-Clause License)
+   Copyright (c) NumPy Developers
+   Çok boyutlu dizi ve tensör hesaplama motoru."""
+
+        txt.insert("1.0", tp_text)
+        txt.configure(state=tk.DISABLED)
+
+        b_bar = tk.Frame(dlg, bg=t["bg_card"], height=46, bd=1, relief=tk.SOLID)
+        b_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        WButton(b_bar, text="Kapat", bg=t["accent"], fg=t["accent_fg"],
+                  font=("Segoe UI", 9, "bold"), bd=0, padx=16, pady=4, cursor="hand2",
+                  command=dlg.destroy).pack(side=tk.RIGHT, padx=14, pady=8)
+
+    def show_about(self):
+        """Kapsamlı Hakkında, Lisans ve Gizlilik penceresi."""
+        t = self.get_theme_dict()
+        modal = tk.Toplevel(self.root)
+        modal.title("Hakkında, Lisans & Gizlilik — Vuno Çeviri")
+        modal.geometry("540x580")
+        modal.configure(bg=t["bg_win"])
+        modal.attributes("-topmost", True)
+        modal.grab_set()
+
+        # Header
+        top_hdr = tk.Frame(modal, bg=t["bg_card"], bd=1, relief=tk.SOLID)
+        top_hdr.pack(fill=tk.X, side=tk.TOP)
+        tk.Label(top_hdr, text="✦ VUNO ÇEVİRİ", bg=t["bg_card"], fg=t["accent"],
+                 font=("Segoe UI", 14, "bold")).pack(anchor=tk.W, padx=16, pady=(12, 2))
+        tk.Label(top_hdr, text=f"Sürüm v{APP_VERSION} • Geliştirici: Vunera • © 2026 Vunera",
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=16, pady=(0, 10))
+
+        # Bottom Bar (packed side=BOTTOM first so it never gets clipped)
+        b_bottom = tk.Frame(modal, bg=t["bg_card"], height=48, bd=1, relief=tk.SOLID)
+        b_bottom.pack(fill=tk.X, side=tk.BOTTOM)
+        WButton(b_bottom, text="Kapat", bg=t["accent"], fg=t["accent_fg"],
+                  font=("Segoe UI", 9, "bold"), bd=0, padx=20, pady=5, cursor="hand2",
+                  command=modal.destroy).pack(side=tk.RIGHT, padx=16, pady=8)
+
+        # Content Frame
+        content_frame = tk.Frame(modal, bg=t["bg_win"])
+        content_frame.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+
+        # Kart 1: Lisans & Yasal Haklar
+        c1 = WCard(content_frame, text=" 📜 Lisans & Yasal Haklar (EULA) ",
+                           bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 9, "bold"),
+                           bd=1, relief=tk.SOLID)
+        c1.pack(fill=tk.X, pady=(0, 10), ipady=6)
+        tk.Label(c1, text="• Lisans Türü: Tescilli Ücretsiz Yazılım (Freeware EULA)",
+                 bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=12, pady=(4, 2))
+        tk.Label(c1, text="• Kaynak Kodu: Kapalı Kaynak (Tüm Fikri Mülkiyet Vunera'ya aittir)",
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(c1, text="• Kullanım Amacı: Kişisel eğlence & üretkenlik (Ticari Bedelsiz)",
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(c1, text='• Garanti: Olduğu Gibi ("AS-IS") • Açık veya zımni garanti verilmez',
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+
+        row_c1_btns = tk.Frame(c1, bg=t["bg_card"])
+        row_c1_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
+        WButton(row_c1_btns, text="📜 EULA Sözleşmesini Oku",
+                  bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9, "bold"),
+                  bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
+                  command=lambda: self._show_eula_modal(modal)).pack(side=tk.LEFT, padx=(0, 8))
+        WButton(row_c1_btns, text="📦 3. Taraf Lisansları",
+                  bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
+                  bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
+                  command=lambda: self._show_third_party_modal(modal)).pack(side=tk.LEFT)
+
+        # Kart 2: Gizlilik ve Ekran Güvenliği
+        c2 = WCard(content_frame, text=" 🛡️ Gizlilik & Ekran Güvenliği Yaklaşımı ",
+                           bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 9, "bold"),
+                           bd=1, relief=tk.SOLID)
+        c2.pack(fill=tk.X, pady=(0, 10), ipady=6)
+        tk.Label(c2, text="• Sıfır Ekran Depolama: Ekran görüntüleri diske veya buluta kaydedilmez. Yalnızca anlık OCR taraması için RAM bellekte işlenir.",
+                 bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9), wraplength=480, justify=tk.LEFT).pack(anchor=tk.W, padx=12, pady=(4, 2))
+        tk.Label(c2, text="• Oyun Telifleri: Çevrilen görsel roman ve oyunların telif hakları orijinal sahiplerine aittir.",
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9), wraplength=480, justify=tk.LEFT).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(c2, text="• Sıfır Takip: Kullanıcı profillemesi veya arka plan telemetrisi yoktur.",
+                 bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+
+        row_c2_btns = tk.Frame(c2, bg=t["bg_card"])
+        row_c2_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
+        WButton(row_c2_btns, text="🛡️ Gizlilik Politikası (Web)",
+                  bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 9, "bold"),
+                  bd=0, padx=12, pady=5, cursor="hand2",
+                  command=lambda: webbrowser.open("https://www.vunera.info/ceviri/privacy")).pack(side=tk.LEFT, padx=(0, 8))
+        WButton(row_c2_btns, text="🌐 Vunera Web Sitesi",
+                  bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
+                  bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
+                  command=lambda: webbrowser.open("https://www.vunera.info")).pack(side=tk.LEFT)
+
+    def check_updates_ui(self, silent=False):
+        """Arka planda güncelleme kontrolü yapar; sonucu arayüze aktarır."""
+        if self._update_checking:
+            return
+        self._update_checking = True
+        if not silent:
+            self.log("🔄 Güncelleme kontrol ediliyor...")
+
+        def worker():
+            try:
+                info = updater.check_for_update()
+                err = None
+            except Exception as exc:  # noqa: BLE001 - kullanıcıya gösterilecek
+                info, err = None, exc
+            self.root.after(0, lambda: self._on_update_check_done(info, err, silent))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_update_check_done(self, info, err, silent):
+        self._update_checking = False
+        if err is not None:
+            if not silent:
+                messagebox.showwarning("Güncelleme",
+                                       f"Güncelleme kontrol edilemedi:\n{err}",
+                                       parent=self.root)
+            return
+        if not info:
+            if not silent:
+                messagebox.showinfo("Güncelleme",
+                                    f"En güncel sürümü kullanıyorsunuz (v{APP_VERSION}).",
+                                    parent=self.root)
+            return
+        self._open_update_dialog(info)
+
+    def _open_update_dialog(self, info):
+        t = self.get_theme_dict()
+        new_ver = str(info.get("version", "?"))
+
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Yeni Sürüm Mevcut")
+        dlg.geometry("500x360")
+        dlg.configure(bg=t["bg_win"])
+        dlg.attributes("-topmost", True)
+        dlg.grab_set()
+
+        tk.Label(dlg, text="🚀  Yeni Sürüm Mevcut", bg=t["bg_win"], fg=t["accent"],
+                 font=("Segoe UI", 13, "bold")).pack(anchor=tk.W, padx=18, pady=(16, 2))
+        tk.Label(dlg, text=f"Kurulu sürüm: v{APP_VERSION}   →   Yeni sürüm: v{new_ver}",
+                 bg=t["bg_win"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")
+                 ).pack(anchor=tk.W, padx=18)
+
+        notes = str(info.get("notes", "")).strip()
+        if notes:
+            notes_box = tk.Text(dlg, height=6, bg=t["bg_input"], fg=t["text_secondary"],
+                                bd=0, wrap=tk.WORD, font=("Segoe UI", 9), padx=8, pady=6)
+            notes_box.insert("1.0", notes)
+            notes_box.config(state=tk.DISABLED)
+            notes_box.pack(fill=tk.X, padx=18, pady=(10, 6))
+
+        style = ttk.Style()
+        style.configure("Vuno.Horizontal.TProgressbar", troughcolor=t["bg_input"],
+                        background=t["accent"], bordercolor=t["bg_input"],
+                        lightcolor=t["accent"], darkcolor=t["accent"])
+        bar = ttk.Progressbar(dlg, style="Vuno.Horizontal.TProgressbar",
+                              orient=tk.HORIZONTAL, length=460, mode="determinate", maximum=100)
+        bar.pack(fill=tk.X, padx=18, pady=(8, 4))
+
+        lbl_status = tk.Label(dlg, text="Hazır.", bg=t["bg_win"], fg=t["text_secondary"],
+                              font=("Segoe UI", 8), anchor=tk.W)
+        lbl_status.pack(fill=tk.X, padx=18)
+
+        btn_row = tk.Frame(dlg, bg=t["bg_win"])
+        btn_row.pack(fill=tk.X, padx=18, pady=(12, 14))
+
+        def _apply_progress(pct, done_mb, total_mb):
+            if not dlg.winfo_exists():
+                return
+            bar["value"] = pct
+            lbl_status.config(text=f"İndiriliyor... %{pct}  ({done_mb:.1f} / {total_mb:.1f} MB)",
+                              fg=t["text_secondary"])
+
+        def _fail(exc):
+            if not dlg.winfo_exists():
+                return
+            lbl_status.config(text=f"❌ {exc}", fg=t["danger"])
+            btn_dl.config(state=tk.NORMAL, text="🔄  Tekrar Dene")
+            btn_later.config(state=tk.NORMAL)
+
+        def _install(path):
+            try:
+                updater.run_installer(path)
+            except Exception as exc:  # noqa: BLE001
+                messagebox.showerror("Güncelleme",
+                                     f"Kurulum başlatılamadı:\n{exc}", parent=dlg)
+                return
+            try:
+                if getattr(self, "tray_icon", None):
+                    self.tray_icon.stop()
+            except Exception:
+                pass
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            os._exit(0)
+
+        def _ready(path):
+            if not dlg.winfo_exists():
+                return
+            bar["value"] = 100
+            lbl_status.config(text="✅ İndirme tamamlandı ve doğrulandı.", fg=t["accent"])
+            if messagebox.askyesno("Güncelleme",
+                                   "Uygulama kapanacak ve güncelleme kurulacak. Devam edilsin mi?",
+                                   parent=dlg):
+                _install(path)
+            else:
+                btn_dl.config(state=tk.NORMAL, text="⬇️  Yeniden İndir")
+                btn_later.config(state=tk.NORMAL)
+
+        def start_download():
+            btn_dl.config(state=tk.DISABLED, text="İndiriliyor...")
+            btn_later.config(state=tk.DISABLED)
+
+            def on_progress(done, total):
+                if not dlg.winfo_exists():
+                    return
+                pct = int(done * 100 / total) if total else 0
+                done_mb = done / (1024 * 1024)
+                total_mb = (total / (1024 * 1024)) if total else 0
+                dlg.after(0, lambda: _apply_progress(pct, done_mb, total_mb))
+
+            def worker():
+                try:
+                    path = updater.download_installer(info, progress_cb=on_progress)
+                except Exception as exc:  # noqa: BLE001
+                    dlg.after(0, lambda: _fail(exc))
+                    return
+                dlg.after(0, lambda: _ready(path))
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_later = WButton(btn_row, text="Daha Sonra", bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
+                              activebackground=t["border"], bd=0, padx=14, pady=6,
+                              cursor="hand2", font=("Segoe UI", 9), command=dlg.destroy)
+        btn_later.pack(side=tk.RIGHT)
+
+        btn_dl = WButton(btn_row, text="⬇️  İndir & Kur", bg=t["accent"], fg=t["accent_fg"],
+                           activebackground=t["accent_hover"], bd=0, padx=16, pady=6,
+                           cursor="hand2", font=("Segoe UI", 9, "bold"), command=start_download)
+        btn_dl.pack(side=tk.RIGHT, padx=(0, 8))
 
     def open_settings_modal(self):
         cur_theme = self.config.get("theme", "dark")
@@ -2599,46 +3004,44 @@ class VunoApp:
 
         modal = tk.Toplevel(self.root)
         modal.title("Vuno Çeviri — Sistem Ayarları")
-        modal.geometry("630x740")
+        modal.geometry("760x780")
         modal.configure(bg=t["bg_win"])
         modal.attributes("-topmost", True)
         modal.grab_set()
+        apply_app_icon(modal)
 
-        # Top Header
-        top_header = tk.Frame(modal, bg=t["bg_card"], height=54, bd=1, relief=tk.SOLID)
+        top_header = tk.Frame(modal, bg=t["bg_card"], height=64)
+        top_header.pack_propagate(False)
         top_header.pack(fill=tk.X)
 
-        title_box = tk.Frame(top_header, bg=t["bg_card"])
-        title_box.pack(side=tk.LEFT, padx=16, pady=8)
+        title_text = tk.Frame(top_header, bg=t["bg_card"])
+        title_text.pack(side=tk.LEFT, padx=16, pady=10)
+        tk.Label(
+            title_text, text="Sistem Ayarları",
+            bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 14, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            title_text, text="Çeviri, seslendirme, OCR ve görünüm",
+            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 10)
+        ).pack(anchor="w")
 
-        lbl_modal_title = tk.Label(
-            title_box, text="⚙️  Vuno Çeviri — Sistem Ayarları",
-            bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 12, "bold")
-        )
-        lbl_modal_title.pack(anchor=tk.W)
-
-        lbl_modal_sub = tk.Label(
-            title_box, text="Kurumsal Çeviri Motorları, Seslendirme (TTS), Manga OCR ve Arayüz Teması",
-            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 8)
-        )
-        lbl_modal_sub.pack(anchor=tk.W)
-
-        # Bottom Fixed Bar for Save / Cancel
-        bottom_bar = tk.Frame(modal, bg=t["bg_card"], height=52, bd=1, relief=tk.SOLID)
+        bottom_bar = tk.Frame(modal, bg=t["bg_card"], height=58)
+        bottom_bar.pack_propagate(False)
         bottom_bar.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # Tab Selection Bar
         tab_bar = tk.Frame(modal, bg=t["bg_win"])
-        tab_bar.pack(fill=tk.X, padx=14, pady=(10, 6))
+        tab_bar.pack(fill=tk.X, padx=16, pady=(12, 8))
 
         tab_buttons = {}
         tab_frames = {}
+        tab_canvases = {}
 
         tabs = [
-            ("trans", "🌐 Çeviri Motorları"),
-            ("tts", "🔊 Seslendirme (TTS)"),
-            ("ocr", "📖 Manga & OCR"),
-            ("ui", "🎨 Görünüm & Sistem")
+            ("trans", "Çeviri"),
+            ("tts", "Seslendirme"),
+            ("ocr", "OCR"),
+            ("ui", "Görünüm"),
+            ("about", "Lisans")
         ]
 
         active_tab_var = tk.StringVar(value="trans")
@@ -2653,14 +3056,15 @@ class VunoApp:
                     frame.pack_forget()
             for tab_id, btn in tab_buttons.items():
                 if tab_id == target:
-                    btn.configure(bg=curr_t["accent"], fg=curr_t["accent_fg"], font=("Segoe UI", 9, "bold"))
+                    btn.configure(bg=curr_t["accent"], fg=curr_t["accent_fg"], font=("Segoe UI", 12, "bold"))
                 else:
-                    btn.configure(bg=curr_t["btn_sec_bg"], fg=curr_t["btn_sec_fg"], font=("Segoe UI", 9))
+                    btn.configure(bg=curr_t["btn_sec_bg"], fg=curr_t["btn_sec_fg"], font=("Segoe UI", 12))
 
         for tab_id, tab_label in tabs:
-            btn = tk.Button(
+            btn = WButton(
                 tab_bar, text=tab_label,
-                bd=0, padx=12, pady=6, cursor="hand2",
+                bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
+                font=("Segoe UI", 12),
                 command=lambda tid=tab_id: show_tab(tid)
             )
             btn.pack(side=tk.LEFT, padx=(0, 6))
@@ -2671,8 +3075,12 @@ class VunoApp:
 
         def make_tab_canvas():
             f = tk.Frame(tab_container, bg=t["bg_win"])
-            c = tk.Canvas(f, bg=t["bg_win"], highlightthickness=0)
-            sb = tk.Scrollbar(f, orient="vertical", command=c.yview)
+            c = tk.Canvas(f, bg=t["bg_win"], highlightthickness=0, bd=0)
+            sb = ctk.CTkScrollbar(
+                f, orientation="vertical", command=c.yview,
+                fg_color=t["bg_win"], button_color="#3a3a3a", button_hover_color="#4a4a4a",
+                width=12
+            )
             sc = tk.Frame(c, bg=t["bg_win"])
             sc.bind("<Configure>", lambda e: c.configure(scrollregion=c.bbox("all")))
             cw = c.create_window((0, 0), window=sc, anchor="nw", width=590)
@@ -2680,30 +3088,66 @@ class VunoApp:
             c.configure(yscrollcommand=sb.set)
             c.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             sb.pack(side=tk.RIGHT, fill=tk.Y)
-            def _w(e):
-                c.yview_scroll(int(-1 * (e.delta / 120)), "units")
-            f.bind("<MouseWheel>", _w)
-            sc.bind("<MouseWheel>", _w)
-            c.bind("<MouseWheel>", _w)
-            return f, sc
+            return f, sc, c
 
-        f_trans, sc_trans = make_tab_canvas()
+        f_trans, sc_trans, c_trans = make_tab_canvas()
         tab_frames["trans"] = f_trans
+        tab_canvases["trans"] = c_trans
 
-        f_tts, sc_tts = make_tab_canvas()
+        f_tts, sc_tts, c_tts = make_tab_canvas()
         tab_frames["tts"] = f_tts
+        tab_canvases["tts"] = c_tts
 
-        f_ocr, sc_ocr = make_tab_canvas()
+        f_ocr, sc_ocr, c_ocr = make_tab_canvas()
         tab_frames["ocr"] = f_ocr
+        tab_canvases["ocr"] = c_ocr
 
-        f_ui, sc_ui = make_tab_canvas()
+        f_ui, sc_ui, c_ui = make_tab_canvas()
         tab_frames["ui"] = f_ui
+        tab_canvases["ui"] = c_ui
+
+        f_about, sc_about, c_about = make_tab_canvas()
+        tab_frames["about"] = f_about
+        tab_canvases["about"] = c_about
+
+        def _on_modal_wheel(event):
+            c = tab_canvases.get(active_tab_var.get())
+            if c is not None and c.winfo_exists():
+                delta = -1 if event.delta > 0 else 1
+                c.yview_scroll(delta * 3, "units")
+
+        modal.bind("<MouseWheel>", _on_modal_wheel)
+
+        def make_secret_entry(parent, value, card_bg, font=("Segoe UI", 10), padx=10, pady=2, pack_parent=True):
+            row = tk.Frame(parent, bg=card_bg)
+            if pack_parent:
+                row.pack(fill=tk.X, padx=padx, pady=pady)
+            ent = WEntry(
+                row, bg=t["bg_input"], fg=t["text_primary"],
+                insertbackground=t["text_primary"], font=font,
+                bd=1, relief=tk.SOLID, show="•"
+            )
+            ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
+            ent.insert(0, value or "")
+
+            def _toggle_eye():
+                hidden = ent.cget("show") == "•"
+                ent.configure(show="" if hidden else "•")
+                btn_eye.configure(text="Gizle" if hidden else "Göster")
+
+            btn_eye = WButton(
+                row, text="Göster", bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
+                font=("Segoe UI", 11, "bold"), command=_toggle_eye
+            )
+            btn_eye.configure(width=68, height=32)
+            btn_eye.pack(side=tk.RIGHT)
+            return ent, row
 
         # =========================================================================
         # TAB 1: 🌐 ÇEVİRİ MOTORLARI
         # =========================================================================
         # Card 0: Çevirisiz Doğrudan Okuma (Dublaj Modu)
-        card_none = tk.LabelFrame(
+        card_none = WCard(
             sc_trans, text=" 🚫 Doğrudan Okuma Modu (Çevirisiz Dublaj) ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -2719,7 +3163,7 @@ class VunoApp:
         ).pack(anchor=tk.W, padx=10, pady=4)
 
         # Card 1: Google Gemini
-        card_gem = tk.LabelFrame(
+        card_gem = WCard(
             sc_trans, text=" 🤖 Google Gemini AI (Flash-Lite / Vision) ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -2731,12 +3175,7 @@ class VunoApp:
             bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")
         ).pack(anchor=tk.W, padx=10, pady=(4, 2))
 
-        api_entry = tk.Entry(
-            card_gem, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"],
-            font=("Segoe UI", 10), bd=1, relief=tk.SOLID
-        )
-        api_entry.pack(fill=tk.X, padx=10, pady=2)
-        api_entry.insert(0, self.config.get("gemini_api_key", ""))
+        api_entry, _ = make_secret_entry(card_gem, self.config.get("gemini_api_key", ""), t["bg_card"])
 
         gem_row = tk.Frame(card_gem, bg=t["bg_card"])
         gem_row.pack(fill=tk.X, padx=10, pady=4)
@@ -2779,18 +3218,19 @@ class VunoApp:
         inv_gem_mod_map = {mid: lbl for lbl, mid in gem_models}
         gem_model_var = tk.StringVar(value=inv_gem_mod_map.get(cur_gem_mid, gem_models[0][0]))
 
-        cb_gem_model = ttk.Combobox(
+        cb_gem_model = WCombo(
             gem_row, textvariable=gem_model_var,
             values=[lbl for lbl, _ in gem_models],
             state="readonly", width=34
         )
         cb_gem_model.pack(side=tk.LEFT, padx=8)
 
-        btn_fetch_gem = tk.Button(
-            gem_row, text="🔄 Modelleri Çek",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 8, "bold"),
-            bd=0, padx=8, pady=3, cursor="hand2"
+        btn_fetch_gem = WButton(
+            gem_row, text="Modelleri Çek",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 11, "bold"),
+            bd=0, padx=10, pady=4, cursor="hand2"
         )
+        btn_fetch_gem.configure(height=32)
         btn_fetch_gem.pack(side=tk.LEFT, padx=4)
 
         lbl_cur_gem_selected = tk.Label(
@@ -2852,7 +3292,7 @@ class VunoApp:
         btn_fetch_gem.config(command=do_fetch_gem_models)
 
         # Card 2: Groq Cloud LPU
-        card_groq = tk.LabelFrame(
+        card_groq = WCard(
             sc_trans, text=" ⚡ Groq Cloud LPU (Ultra Hızlı AI) ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -2864,12 +3304,7 @@ class VunoApp:
             bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")
         ).pack(anchor=tk.W, padx=10, pady=(4, 2))
 
-        groq_entry = tk.Entry(
-            card_groq, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"],
-            font=("Segoe UI", 10), bd=1, relief=tk.SOLID
-        )
-        groq_entry.pack(fill=tk.X, padx=10, pady=2)
-        groq_entry.insert(0, self.config.get("groq_api_key", ""))
+        groq_entry, _ = make_secret_entry(card_groq, self.config.get("groq_api_key", ""), t["bg_card"])
 
         groq_row = tk.Frame(card_groq, bg=t["bg_card"])
         groq_row.pack(fill=tk.X, padx=10, pady=4)
@@ -2904,14 +3339,14 @@ class VunoApp:
         inv_groq_mod_map = {mid: lbl for lbl, mid in groq_models}
         groq_model_var = tk.StringVar(value=inv_groq_mod_map.get(cur_groq_mod, groq_models[0][0]))
 
-        cb_groq_model = ttk.Combobox(
+        cb_groq_model = WCombo(
             groq_row, textvariable=groq_model_var,
             values=[lbl for lbl, _ in groq_models],
             state="readonly", width=34
         )
         cb_groq_model.pack(side=tk.LEFT, padx=8)
 
-        btn_fetch_groq = tk.Button(
+        btn_fetch_groq = WButton(
             groq_row, text="🔄 Modelleri Çek",
             bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 8, "bold"),
             bd=0, padx=8, pady=3, cursor="hand2"
@@ -2976,7 +3411,7 @@ class VunoApp:
         btn_fetch_groq.config(command=do_fetch_groq_models)
 
         # Card 3: Bing, DeepL & Azure
-        card_others = tk.LabelFrame(
+        card_others = WCard(
             sc_trans, text=" 🌐 Microsoft Bing, DeepL & Azure Translator ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -2992,25 +3427,22 @@ class VunoApp:
         ).pack(anchor=tk.W, padx=10, pady=(2, 6))
 
         tk.Label(card_others, text="DeepL API Anahtarı:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=10)
-        deepl_entry = tk.Entry(card_others, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID)
-        deepl_entry.pack(fill=tk.X, padx=10, pady=(2, 6))
-        deepl_entry.insert(0, self.config.get("deepl_api_key", ""))
+        deepl_entry, _ = make_secret_entry(card_others, self.config.get("deepl_api_key", ""), t["bg_card"], pady=(2, 6))
 
         tk.Label(card_others, text="Azure Translator Anahtarı & Bölge:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=10)
         az_row = tk.Frame(card_others, bg=t["bg_card"])
         az_row.pack(fill=tk.X, padx=10, pady=(2, 6))
-        azure_key_entry = tk.Entry(az_row, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID)
-        azure_key_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
-        azure_key_entry.insert(0, self.config.get("azure_translator_key", ""))
+        azure_key_entry, az_secret_row = make_secret_entry(az_row, self.config.get("azure_translator_key", ""), t["bg_card"], padx=0, pady=0, pack_parent=False)
+        az_secret_row.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
-        azure_region_entry = tk.Entry(az_row, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID, width=12)
+        azure_region_entry = WEntry(az_row, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID, width=12)
         azure_region_entry.pack(side=tk.RIGHT)
         azure_region_entry.insert(0, self.config.get("azure_translator_region", "global"))
 
         # =========================================================================
         # TAB 2: 🔊 SESLENDİRME (TTS)
         # =========================================================================
-        card_tts_sel = tk.LabelFrame(
+        card_tts_sel = WCard(
             sc_tts, text=" 🔊 TTS Motoru & Sağlayıcı Seçimi ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -3034,7 +3466,7 @@ class VunoApp:
         inv_prov_map = {val: name for name, val in tts_providers}
         prov_var = tk.StringVar(value=inv_prov_map.get(cur_prov, tts_providers[0][0]))
 
-        cb_prov = ttk.Combobox(
+        cb_prov = WCombo(
             prov_sel_row, textvariable=prov_var,
             values=[name for name, _ in tts_providers],
             state="readonly", width=36
@@ -3051,7 +3483,8 @@ class VunoApp:
         kokoro_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         lbl_k_status = tk.Label(kokoro_box, bg=t["bg_card_sub"], font=("Segoe UI", 9, "bold"))
         lbl_k_status.pack(side=tk.LEFT, padx=10, pady=6)
-        btn_k_dl = tk.Button(kokoro_box, text="⬇ Modeli İndir (~115 MB)", bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 8, "bold"), bd=0, padx=8, pady=3, cursor="hand2")
+        btn_k_dl = WButton(kokoro_box, text="Modeli İndir (~115 MB)", bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 11, "bold"), bd=0, padx=12, pady=4, cursor="hand2")
+        btn_k_dl.configure(height=34)
         k_voice_frame = tk.Frame(kokoro_box, bg=t["bg_card_sub"])
         k_fem_map = {lbl: vid for lbl, vid in KOKORO_FEMALE_VOICES}
         inv_k_fem = {vid: lbl for lbl, vid in KOKORO_FEMALE_VOICES}
@@ -3086,9 +3519,7 @@ class VunoApp:
 
         g_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         tk.Label(g_box, text="Google Cloud API Anahtarı:", bg=t["bg_card_sub"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=8, pady=(4, 2))
-        google_entry = tk.Entry(g_box, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 9), bd=1, relief=tk.SOLID)
-        google_entry.pack(fill=tk.X, padx=8, pady=2)
-        google_entry.insert(0, self.config.get("google_tts_key", ""))
+        google_entry, _ = make_secret_entry(g_box, self.config.get("google_tts_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2)
         g_fem_map = {lbl: vid for lbl, vid in GOOGLE_FEMALE_VOICES}
         inv_g_fem = {vid: lbl for lbl, vid in GOOGLE_FEMALE_VOICES}
         cur_g_fem = self.config.get("google_voice_female", "tr-TR-Chirp3-HD-Aoede")
@@ -3100,9 +3531,7 @@ class VunoApp:
 
         e_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         tk.Label(e_box, text="ElevenLabs API Anahtarı (xi-api-key):", bg=t["bg_card_sub"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=8, pady=(4, 2))
-        eleven_entry = tk.Entry(e_box, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 9), bd=1, relief=tk.SOLID)
-        eleven_entry.pack(fill=tk.X, padx=8, pady=2)
-        eleven_entry.insert(0, self.config.get("elevenlabs_key", ""))
+        eleven_entry, _ = make_secret_entry(e_box, self.config.get("elevenlabs_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2)
         eleven_models = [
             ("Turbo v2.5 (0.5x Kredi - Hızlı & Ekonomik)", "eleven_turbo_v2_5"),
             ("Flash v2.5 (0.5x Kredi - Ultra Hızlı ~75ms)", "eleven_flash_v2_5")
@@ -3142,14 +3571,14 @@ class VunoApp:
         update_provider_cards()
 
         # Dubbing Masası & Hız Kartı
-        card_tts_extra = tk.LabelFrame(
+        card_tts_extra = WCard(
             sc_tts, text=" 🎭 Karakter Masası & Ses Hızı ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
         )
         card_tts_extra.pack(fill=tk.X, pady=(0, 8), ipady=4)
 
-        btn_open_cast = tk.Button(
+        btn_open_cast = WButton(
             card_tts_extra, text="🎭 Karakter Seslendirme Masasını Aç (Dublaj)",
             bg=t["btn_sec_bg"], fg=t["accent"], font=("Segoe UI", 9, "bold"),
             bd=0, padx=12, pady=6, cursor="hand2", command=self.open_dubbing_modal
@@ -3170,7 +3599,7 @@ class VunoApp:
         inv_rate_map = {v: k for k, v in rate_map.items()}
         cur_rate_label = inv_rate_map.get(self.config.get("tts_rate", "+15%"), "Akıcı (+15% - Varsayılan)")
         rate_var = tk.StringVar(value=cur_rate_label)
-        cb_rate = ttk.Combobox(rate_row, textvariable=rate_var, values=list(rate_map.keys()), state="readonly", width=26)
+        cb_rate = WCombo(rate_row, textvariable=rate_var, values=list(rate_map.keys()), state="readonly", width=26)
         cb_rate.pack(side=tk.LEFT, padx=8)
 
         # Dinamik Hız Adaptasyonu (Altyazı temposuna göre hızı otomatik ayarlar)
@@ -3244,13 +3673,13 @@ class VunoApp:
         inv_dub_lang_map = {v: k for k, v in dub_lang_map.items()}
         cur_dub_lang = inv_dub_lang_map.get(self.config.get("dubbing_ocr_lang", "auto"), "Otomatik (Motora Göre • Kokoro=İngilizce, Arnold=Türkçe)")
         dub_lang_var = tk.StringVar(value=cur_dub_lang)
-        cb_dub_lang = ttk.Combobox(dub_lang_row, textvariable=dub_lang_var, values=list(dub_lang_map.keys()), state="readonly", width=44)
+        cb_dub_lang = WCombo(dub_lang_row, textvariable=dub_lang_var, values=list(dub_lang_map.keys()), state="readonly", width=44)
         cb_dub_lang.pack(side=tk.LEFT, padx=8)
 
         # =========================================================================
         # TAB 3: 📖 MANGA & OCR (F9)
         # =========================================================================
-        card_ocr = tk.LabelFrame(
+        card_ocr = WCard(
             sc_ocr, text=" 📷 F9 Sayfa Çevirisi — OCR Motoru Seçimi ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -3301,11 +3730,12 @@ class VunoApp:
         lbl_mocr_status = tk.Label(mocr_action_row, bg=t["bg_card_sub"], font=("Segoe UI", 8, "bold"))
         lbl_mocr_status.pack(side=tk.LEFT)
 
-        btn_mocr_install = tk.Button(
-            mocr_action_row, text="⬇ Manga-OCR Modelini Kur (~400 MB)",
-            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 8, "bold"),
-            bd=0, padx=10, pady=3, cursor="hand2"
+        btn_mocr_install = WButton(
+            mocr_action_row, text="Manga-OCR Modelini Kur (~400 MB)",
+            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 11, "bold"),
+            bd=0, padx=12, pady=4, cursor="hand2"
         )
+        btn_mocr_install.configure(height=34)
 
         def refresh_mocr_ui():
             if is_manga_ocr_model_ready():
@@ -3313,7 +3743,7 @@ class VunoApp:
                 btn_mocr_install.pack_forget()
             else:
                 lbl_mocr_status.config(text="⚠️ Model henüz indirilmedi (~400 MB)", fg=t["warning"])
-                btn_mocr_install.config(state="normal", bg=t["accent"], fg=t["accent_fg"], text="⬇ Manga-OCR Modelini Kur (~400 MB)")
+                btn_mocr_install.config(state="normal", bg=t["accent"], fg=t["accent_fg"], text="Manga-OCR Modelini Kur (~400 MB)")
                 btn_mocr_install.pack(side=tk.LEFT, padx=(10, 0))
 
         def start_mocr_install():
@@ -3345,7 +3775,7 @@ class VunoApp:
         # =========================================================================
         # TAB 4: 🎨 GÖRÜNÜM & SİSTEM
         # =========================================================================
-        card_theme = tk.LabelFrame(
+        card_theme = WCard(
             sc_ui, text=" 🎨 Arayüz Teması & Kurumsal Renk ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -3411,7 +3841,7 @@ class VunoApp:
             )
             rb.grid(row=row_idx, column=col_idx, sticky=tk.W, padx=8, pady=3)
 
-        card_sub = tk.LabelFrame(
+        card_sub = WCard(
             sc_ui, text=" 🎬 Altyazı Tasarımı ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -3429,7 +3859,7 @@ class VunoApp:
         sub_opt_row.pack(fill=tk.X, padx=10, pady=4)
         tk.Label(sub_opt_row, text="Renk:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
         color_var = tk.StringVar(value=self.config.get("subtitle_color", "#FFE600"))
-        cb_color = ttk.Combobox(sub_opt_row, textvariable=color_var, values=["#FFE600", "#FFFFFF", "#00E5FF", "#FFEB3B"], state="readonly", width=10)
+        cb_color = WCombo(sub_opt_row, textvariable=color_var, values=["#FFE600", "#FFFFFF", "#00E5FF", "#FFEB3B"], state="readonly", width=10)
         cb_color.pack(side=tk.LEFT, padx=8)
 
         tk.Label(card_sub, text="Yazı Boyutu (12px - 36px):", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 8)).pack(anchor=tk.W, padx=10, pady=(4, 0))
@@ -3442,7 +3872,7 @@ class VunoApp:
         clear_scale.set(self.config.get("auto_clear_sec", 6))
         clear_scale.pack(fill=tk.X, padx=10, pady=2)
 
-        card_sys = tk.LabelFrame(
+        card_sys = WCard(
             sc_ui, text=" ⚙️ Sistem & Altyazı Seçenekleri ",
             bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
             bd=1, relief=tk.SOLID
@@ -3541,21 +3971,97 @@ class VunoApp:
             acc_title = ACCENT_PALETTES.get(self.config['accent_color'], {}).get('title', self.config['accent_color'])
             self.log(f"⚙ Ayarlar güncellendi. Tema: {self.config['theme'].upper()} | Vurgu: {acc_title} | TTS: {prov_display}")
 
-        btn_save = tk.Button(
-            bottom_bar, text="✓ Değişiklikleri Kaydet",
-            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 10, "bold"),
-            bd=0, padx=18, pady=6, cursor="hand2", command=save_and_close
+        # =========================================================================
+        # TAB 5: 📜 LİSANS & GİZLİLİK
+        # =========================================================================
+        card_app_info = WCard(
+            sc_about, text=" ✦ Vuno Çeviri & Geliştirici Detayları ",
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
+            bd=1, relief=tk.SOLID
         )
+        card_app_info.pack(fill=tk.X, pady=(0, 10), ipady=6, padx=4)
+
+        tk.Label(card_app_info, text=f"Sürüm: v{APP_VERSION} (Stabil)", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=12, pady=(4, 2))
+        tk.Label(card_app_info, text="Geliştirici: Vunera", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(card_app_info, text="Telif Hakkı: © 2026 Vunera. Tüm hakları saklıdır.", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(card_app_info, text="Açıklama: Windows için görsel alan & canlı ekran çevirmeni, yapay zeka dublaj asistanı.", bg=t["bg_card"], fg=t["text_muted"], font=("Segoe UI", 8)).pack(anchor=tk.W, padx=12, pady=(1, 4))
+
+        card_lic = WCard(
+            sc_about, text=" 📜 Lisans Modeli ve Kullanım Hakları (EULA) ",
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
+            bd=1, relief=tk.SOLID
+        )
+        card_lic.pack(fill=tk.X, pady=(0, 10), ipady=6, padx=4)
+
+        tk.Label(card_lic, text="• Lisans Türü: Tescilli Ücretsiz Yazılım (Freeware EULA)", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=12, pady=(4, 1))
+        tk.Label(card_lic, text="• Kod Durumu: Kapalı Kaynak (Tüm Fikri Mülkiyet Vunera'ya aittir)", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(card_lic, text="• Kullanım Alanı: Kişisel eğlence ve oyun çevirisi (Ticari Bedelsiz)", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(card_lic, text="• Garanti Şartı: Olduğu Gibi (\"AS-IS\") • Açık/zımni garanti verilmez", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
+
+        row_lic_btns = tk.Frame(card_lic, bg=t["bg_card"])
+        row_lic_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
+
+        WButton(
+            row_lic_btns, text="📜 EULA Sözleşmesini Oku",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9, "bold"),
+            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+            command=lambda: self._show_eula_modal(modal)
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        WButton(
+            row_lic_btns, text="📦 3. Taraf Lisansları",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
+            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+            command=lambda: self._show_third_party_modal(modal)
+        ).pack(side=tk.LEFT)
+
+        card_priv = WCard(
+            sc_about, text=" 🛡️ Gizlilik ve Ekran Güvenliği Yaklaşımı ",
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
+            bd=1, relief=tk.SOLID
+        )
+        card_priv.pack(fill=tk.X, pady=(0, 10), ipady=6, padx=4)
+
+        tk.Label(card_priv, text="• Sıfır Ekran Depolama: Ekran görüntüleri diske veya buluta kaydedilmez, yalnızca anlık OCR analizi için yerel bellekte taranır.", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9), wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, padx=12, pady=(4, 2))
+        tk.Label(card_priv, text="• Sıfır Takip & Telemetri: Uygulama arka plan casusluğu veya kullanım profillemesi yapmaz.", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9), wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, padx=12, pady=1)
+        tk.Label(card_priv, text="• Üçüncü Taraf Oyun Telifleri: Çevrilen görsel roman ve oyunların telif hakları orijinal sahiplerine aittir.", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9), wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, padx=12, pady=1)
+
+        row_priv_btns = tk.Frame(card_priv, bg=t["bg_card"])
+        row_priv_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
+
+        WButton(
+            row_priv_btns, text="🛡️ Gizlilik Politikası (Web)",
+            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 9, "bold"),
+            bd=0, padx=12, pady=5, cursor="hand2",
+            command=lambda: webbrowser.open("https://www.vunera.info/ceviri/privacy")
+        ).pack(side=tk.LEFT, padx=(0, 8))
+
+        WButton(
+            row_priv_btns, text="🌐 Resmi Web Sitesi",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
+            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+            command=lambda: webbrowser.open("https://www.vunera.info")
+        ).pack(side=tk.LEFT)
+
+        btn_save = WButton(
+            bottom_bar, text="Değişiklikleri Kaydet",
+            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 12, "bold"),
+            bd=0, padx=20, pady=6, cursor="hand2", command=save_and_close
+        )
+        btn_save.configure(height=36)
         btn_save.pack(side=tk.RIGHT, padx=14, pady=8)
 
-        btn_cancel = tk.Button(
+        btn_cancel = WButton(
             bottom_bar, text="Vazgeç",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 10),
-            bd=0, padx=12, pady=6, cursor="hand2", command=modal.destroy
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 12),
+            bd=0, padx=16, pady=6, cursor="hand2", command=modal.destroy
         )
+        btn_cancel.configure(height=36)
         btn_cancel.pack(side=tk.RIGHT, padx=6, pady=8)
 
         show_tab("trans")
+        _reveal_dark_toplevel(modal)
+        apply_dark_titlebar(modal)
 
 
 def main():
@@ -3563,19 +4069,30 @@ def main():
         # Guarantee single-instance: terminate any other python process running this main.py
         import os
         current_pid = os.getpid()
-        try:
-            import subprocess
-            cmd = f'Get-CimInstance Win32_Process | Where-Object {{ ($_.ProcessName -match "python") -and ($_.CommandLine -match "main.py") -and ($_.ProcessId -ne {current_pid}) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}'
-            subprocess.run(["powershell", "-NoProfile", "-Command", cmd], capture_output=True, timeout=2)
-        except Exception:
-            pass
+        if not getattr(sys, "frozen", False):
+            try:
+                import subprocess
+                script_path = os.path.abspath(__file__).replace("'", "''")
+                cmd = f'Get-CimInstance Win32_Process | Where-Object {{ ($_.ProcessName -match "python") -and ($_.CommandLine -like \'*{script_path}*\') -and ($_.ProcessId -ne {current_pid}) }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force }}'
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", cmd],
+                    capture_output=True,
+                    timeout=2,
+                    creationflags=0x08000000,
+                )
+            except Exception:
+                pass
 
-        root = tk.Tk()
+        # Göreceli yazılan loglar (debug.log / crash.log) kurulum klasörü yerine
+        # kullanıcı veri klasörüne (%LOCALAPPDATA%\Vuno Çeviri) düşsün.
+        os.chdir(paths.USER_DATA_DIR)
+
+        root = ctk.CTk()
         app = VunoApp(root)
         root.mainloop()
     except Exception as e:
         import traceback
-        with open("crash.log", "w", encoding="utf-8") as f:
+        with open(paths.data_path("crash.log"), "w", encoding="utf-8") as f:
             f.write(traceback.format_exc())
         raise e
 
