@@ -7,8 +7,9 @@ class HistoryWindow:
     Dialogue Backlog / History window for visual novels and games.
     Allows players to scroll back and review missed lines with search and export.
     """
-    def __init__(self, master):
+    def __init__(self, master, on_replay_callback=None):
         self.master = master
+        self.on_replay_callback = on_replay_callback
         self.window = None
         self.entries = []  # list of dicts: {"time": str, "orig": str, "trans": str}
 
@@ -78,6 +79,7 @@ class HistoryWindow:
         )
         self.text_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.config(command=self.text_area.yview)
+        self.text_area.bind("<Double-Button-1>", lambda _e: self._replay_selected())
 
         # Configure Text Tags for Visual Novel aesthetic
         self.text_area.tag_configure("time", foreground="#5f6c80", font=("Segoe UI", 8))
@@ -99,6 +101,14 @@ class HistoryWindow:
             command=self._copy_all
         )
         btn_copy.pack(side=tk.LEFT, padx=12)
+
+        btn_replay = tk.Button(
+            bottom_bar, text="🔊 Seslendir",
+            bg="#233554", fg="#10b981", bd=0, padx=10, pady=5,
+            cursor="hand2", font=("Segoe UI", 8, "bold"),
+            command=self._replay_selected
+        )
+        btn_replay.pack(side=tk.LEFT, padx=(0, 8))
 
         btn_export = tk.Button(
             bottom_bar, text="💾 Dışa Aktar (.txt)",
@@ -197,3 +207,23 @@ class HistoryWindow:
     def _clear_history(self):
         if messagebox.askyesno("Temizle", "Tüm konuşma geçmişini silmek istediğinize emin misiniz?"):
             self.clear()
+
+    def _replay_selected(self):
+        if not self.on_replay_callback or not hasattr(self, "text_area") or not self.text_area.winfo_exists():
+            return
+        try:
+            idx = self.text_area.index(tk.INSERT)
+            cur_line = int(idx.split(".")[0])
+            total_lines = int(self.text_area.index("end-1c").split(".")[0])
+            # Search nearby lines in the clicked block for "TR: ..."
+            for offset in (0, 1, -1, 2, -2):
+                ln = cur_line + offset
+                if 1 <= ln <= total_lines:
+                    line_txt = self.text_area.get(f"{ln}.0", f"{ln}.end").strip()
+                    if line_txt.startswith("TR:"):
+                        tr_text = line_txt[3:].strip()
+                        if tr_text and tr_text != "-":
+                            self.on_replay_callback(tr_text)
+                        return
+        except Exception:
+            pass

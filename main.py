@@ -6,6 +6,7 @@ import ctypes
 import re
 import collections
 import webbrowser
+import requests
 import tkinter as tk
 from tkinter import ttk, messagebox
 
@@ -132,6 +133,7 @@ from ui_widgets import (
     WEntry,
     WCombo,
     apply_dark_titlebar,
+    _reveal_dark_toplevel,
     hide_from_taskbar,
     apply_app_icon,
     install_dark_toplevel_hook,
@@ -160,6 +162,7 @@ class VunoApp:
 
         # Config & Engines
         self.config = load_config()
+        self.root.attributes("-topmost", bool(self.config.get("always_on_top", True)))
         # Sansürsüz (18+) mod daima açık; arayüzde kapatma seçeneği yok.
         if self.config.get("adult_mode") is not True:
             self.config["adult_mode"] = True
@@ -177,6 +180,9 @@ class VunoApp:
             azure_translator_region=self.config.get("azure_translator_region", "global"),
             gemini_model=self.config.get("gemini_model", "gemini-3.1-flash-lite")
         )
+
+        self.translator.set_glossary(self.config.get("glossary", {}))
+        self.translator.set_source_lang(self.config.get("source_lang", "en"))
 
         # TTS Engine with Multi-Provider Support (Edge-TTS / Piper Yerel / gTTS / Google Chirp / ElevenLabs)
         self.tts = TTSEngine(
@@ -202,7 +208,10 @@ class VunoApp:
         )
 
         # Sub-windows
-        self.history_window = HistoryWindow(self.root)
+        self.history_window = HistoryWindow(
+            self.root,
+            on_replay_callback=lambda txt: self.tts.speak_async(txt, force_interrupt=True)
+        )
         self.char_modal = CharacterVoiceModal(self.root, self.config, self.tts, on_update_callback=self.on_char_map_updated)
 
         # Subtitle Overlay
@@ -212,7 +221,8 @@ class VunoApp:
             font_size=self.config.get("font_size", 18),
             text_color=self.config.get("subtitle_color", "#FFE600"),
             on_font_change=self.adjust_font_size,
-            bg_shadow=self.config.get("subtitle_bg_shadow", False)
+            bg_shadow=self.config.get("subtitle_bg_shadow", False),
+            locked=self.config.get("subtitle_locked", False)
         )
         self.overlay.set_alpha(self.config.get("overlay_alpha", 0.95))
         hide_from_taskbar(self.overlay.window)
@@ -327,6 +337,14 @@ class VunoApp:
         )
         self.btn_menu.pack(side=tk.RIGHT, padx=(0, 6), pady=10)
 
+        self.topmost_var = tk.BooleanVar(value=bool(self.config.get("always_on_top", True)))
+        self.chk_topmost = WCheck(
+            self.header, text="Üstte Tut", variable=self.topmost_var,
+            fg=t["text_secondary"], font=("Segoe UI", 11),
+            command=self.toggle_always_on_top
+        )
+        self.chk_topmost.pack(side=tk.RIGHT, padx=(0, 12), pady=10)
+
         # Main Card Container
         self.main_card = WFrame(self.root, fg_color=t["bg_win"])
         self.main_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
@@ -419,13 +437,31 @@ class VunoApp:
         )
         self.cb_quick_voice.pack(side=tk.LEFT, padx=(0, 10))
 
+        from translator import SUPPORTED_LANGUAGES, SOURCE_OCR_LANGUAGES
+        self.src_lang_display_map = {name: code for code, (name, _) in SOURCE_OCR_LANGUAGES.items()}
+        self.inv_src_lang_display_map = {code: name for code, (name, _) in SOURCE_OCR_LANGUAGES.items()}
+        cur_src_code = self.config.get("source_lang", "en")
+        self.source_lang_var = tk.StringVar(value=self.inv_src_lang_display_map.get(cur_src_code, "İngilizce"))
+
+        self.lbl_src_lang = WLabel(
+            self.act_row2, text="Kaynak", bg=t["bg_card"], fg=t["text_secondary"],
+            font=("Segoe UI", 12)
+        )
+        self.lbl_src_lang.pack(side=tk.LEFT, padx=(2, 6))
+
+        self.cb_source_lang = _combo(
+            self.act_row2, self.source_lang_var,
+            [name for code, (name, _) in SOURCE_OCR_LANGUAGES.items()],
+            135, self.on_source_lang_change
+        )
+        self.cb_source_lang.pack(side=tk.LEFT, padx=(0, 8))
+
         self.lbl_lang = WLabel(
-            self.act_row2, text="Dil", bg=t["bg_card"], fg=t["text_secondary"],
+            self.act_row2, text="Hedef", bg=t["bg_card"], fg=t["text_secondary"],
             font=("Segoe UI", 12)
         )
         self.lbl_lang.pack(side=tk.LEFT, padx=(2, 6))
 
-        from translator import SUPPORTED_LANGUAGES
         self.lang_display_map = {name: code for code, (name, _) in SUPPORTED_LANGUAGES.items()}
         self.inv_lang_display_map = {code: name for code, (name, _) in SUPPORTED_LANGUAGES.items()}
         cur_lang_code = self.config.get("target_lang", "tr")
@@ -492,6 +528,14 @@ class VunoApp:
             font=("Segoe UI", 12), command=self.toggle_overlay
         )
         self.btn_toggle_overlay.pack(side=tk.LEFT, padx=(0, 6))
+
+        self.clipboard_var = tk.BooleanVar(value=False)
+        self.chk_clipboard = WCheck(
+            self.act_row3, text="Pano Çevir", variable=self.clipboard_var,
+            fg=t["text_secondary"], font=("Segoe UI", 11),
+            command=self.toggle_clipboard_watch
+        )
+        self.chk_clipboard.pack(side=tk.RIGHT, padx=(6, 0))
 
         self.btn_clear_bubble = WButton(
             self.act_row3, text="Temizle",
@@ -564,32 +608,29 @@ class VunoApp:
         )
         self.lbl_engine.pack(side=tk.LEFT, padx=(2, 8))
 
-        engines = [
+        self._ENGINE_DEFS = [
             ("🚫 Çeviri Yok", "none"),
             ("🤖 Gemini 3.1 Flash-Lite", "gemini_lite"),
             ("⚡ Groq Cloud LPU", "groq"),
             ("🎯 DeepL", "deepl"),
             ("🌐 Microsoft Bing", "bing"),
             ("🏢 Microsoft Azure", "azure"),
-            ("📦 MyMemory", "mymemory")
+            ("📦 MyMemory", "mymemory"),
         ]
-        self.engine_display_to_code = {name: val for name, val in engines}
-        self.engine_code_to_display = {val: name for name, val in engines}
+        self._ENGINE_KEY_FIELDS = {
+            "gemini_lite": "gemini_api_key",
+            "groq": "groq_api_key",
+            "deepl": "deepl_api_key",
+            "azure": "azure_translator_key",
+        }
 
-        cur_engine = self.config.get("engine", "gemini_lite")
-        if cur_engine not in self.engine_code_to_display:
-            cur_engine = "gemini_lite"
-            self.config["engine"] = cur_engine
-            save_config(self.config)
-
-        cur_disp = self.engine_code_to_display.get(cur_engine, engines[0][0])
-        self.engine_var = tk.StringVar(value=cur_disp)
+        self.engine_var = tk.StringVar(value="")
         self.cb_engine = _combo(
             self.settings_frame, self.engine_var,
-            [name for name, val in engines], 360, self.on_engine_change
+            [name for name, _ in self._ENGINE_DEFS], 360, self.on_engine_change
         )
-        self.cb_engine.set(cur_disp)
         self.cb_engine.pack(side=tk.LEFT)
+        self._refresh_engine_selector()
 
         self.btn_settings = WButton(
             self.settings_frame, text="Ayarlar",
@@ -707,6 +748,15 @@ class VunoApp:
 
     def set_status(self, text, color="#8892b0"):
         self.status_bar.config(text=text, fg=color)
+
+    def toggle_always_on_top(self):
+        val = bool(self.topmost_var.get())
+        self.config["always_on_top"] = val
+        save_config(self.config)
+        try:
+            self.root.attributes("-topmost", val)
+        except Exception:
+            pass
 
     def toggle_tts(self):
         val = self.tts_var.get()
@@ -882,6 +932,7 @@ class VunoApp:
             self.bubble_overlay.clear()
         self.last_seen_text = ""
         self.recent_spoken_history.clear()
+        self.translator.clear_context()
         self._last_spoken_tr = ""
         self._last_spoken_time = 0
         self.set_status("● Ekrandaki altyazı ve diyalog kutusu temizlendi", "#00E5FF")
@@ -892,26 +943,41 @@ class VunoApp:
             self.set_status("● Konuşma geçmişi temizlendi", "#8892b0")
 
     def setup_hotkeys(self):
-        def on_f7():
+        try:
+            keyboard.unhook_all_hotkeys()
+        except Exception:
+            pass
+
+        def on_lock():
             self.root.after(0, self.trigger_select_window)
 
-        def on_f8():
+        def on_select():
             self.root.after(0, self.trigger_select_region)
 
-        def on_f9():
+        def on_bubble():
             self.root.after(0, self.trigger_bubble_translate)
 
-        def on_f10():
+        def on_hist():
             self.root.after(0, self.open_history)
 
+        hk_lock = str(self.config.get("hotkey_lock_window", "f7") or "f7").strip().lower()
+        hk_sel = str(self.config.get("hotkey_select", "f8") or "f8").strip().lower()
+        hk_bub = str(self.config.get("hotkey_bubble", "f9") or "f9").strip().lower()
+        hk_hist = str(self.config.get("hotkey_history", "f10") or "f10").strip().lower()
+
         try:
-            keyboard.add_hotkey("f7", on_f7)
-            keyboard.add_hotkey("f8", on_f8)
-            keyboard.add_hotkey("f9", on_f9)
-            keyboard.add_hotkey("f10", on_f10)
-            keyboard.add_hotkey("shift+f9", lambda: self.root.after(0, self.clear_bubble_overlay))
+            keyboard.add_hotkey(hk_lock, on_lock)
+            keyboard.add_hotkey(hk_sel, on_select)
+            keyboard.add_hotkey(hk_bub, on_bubble)
+            keyboard.add_hotkey(hk_hist, on_hist)
+            keyboard.add_hotkey(f"shift+{hk_bub}", lambda: self.root.after(0, self.clear_bubble_overlay))
         except Exception as e:
             print(f"Hotkey binding exception: {e}")
+
+        if hasattr(self, "status_bar") and self.status_bar.winfo_exists():
+            self.status_bar.config(
+                text=f"Hazır    {hk_sel.upper()} bölge    {hk_lock.upper()} kilitle    {hk_bub.upper()} sayfa    {hk_hist.upper()} geçmiş"
+            )
 
     def open_history(self):
         self.history_window.show()
@@ -1323,6 +1389,7 @@ class VunoApp:
         self.ocr_engine.reset_frame_signature()
         self.last_seen_text = ""
         self.recent_spoken_history.clear()
+        self.translator.clear_context()
         self._last_spoken_tr = ""
         self.log(f"🎯 Yeni bölge seçildi: [{x}, {y}, {w}, {h}]")
         self.set_status("● Bölge seçildi, çeviriye hazır", "#00E5FF")
@@ -1397,6 +1464,14 @@ class VunoApp:
             self.stop_auto_translate()
         except Exception:
             pass
+        try:
+            keyboard.unhook_all()
+        except Exception:
+            pass
+        try:
+            self.ocr_engine._close_sct()
+        except Exception:
+            pass
         if getattr(self, "tray_icon", None):
             try:
                 self.tray_icon.stop()
@@ -1417,6 +1492,120 @@ class VunoApp:
         # Ensure python process exits immediately so no zombie tasks linger in Task Manager
         os._exit(0)
 
+    def on_source_lang_change(self, event=None):
+        chosen_display = self.cb_source_lang.get()
+        src_code = self.src_lang_display_map.get(chosen_display, "en")
+        self.config["source_lang"] = src_code
+        save_config(self.config)
+        self.translator.set_source_lang(src_code)
+        self.last_seen_text = ""
+        self.log(f"🔎 Kaynak (OCR) dili: {chosen_display}")
+        self.set_status(f"● Kaynak OCR dili: {chosen_display}", "#00E5FF")
+
+        # Check in background if Windows OCR has this language pack installed;
+        # if missing, use built-in RapidOCR (ONNX) automatically without Windows Settings.
+        def _check_winocr():
+            try:
+                import winocr
+                from PIL import Image
+                winocr.recognize_pil_sync(Image.new("RGB", (32, 32), (255, 255, 255)), src_code)
+            except Exception:
+                from ocr_engine import is_rapidocr_available
+                if is_rapidocr_available():
+                    self.root.after(0, lambda dn=chosen_display: (
+                        self.log(f"✅ '{dn}' için dahili RapidOCR (ONNX) motoru otomatik kullanılacak (ek dil paketi gerekmez)."),
+                        self.set_status(f"● Kaynak OCR: {dn} (Dahili RapidOCR)", "#10b981")
+                    ))
+                else:
+                    self.root.after(0, lambda sc=src_code, dn=chosen_display: self._prompt_install_ocr_language(sc, dn))
+        threading.Thread(target=_check_winocr, daemon=True).start()
+
+    def _prompt_install_ocr_language(self, src_code, display_name):
+        self.log(
+            f"⚠️ Windows OCR'da '{display_name}' dil paketi kurulu değil. "
+            f"Canlı Çeviri için Windows dil paketi gerekir (veya F9 Sayfa Çevirisi kullanabilirsiniz)."
+        )
+        ask = messagebox.askyesno(
+            "Windows OCR Dil Paketi Eksik",
+            f"'{display_name}' için Windows OCR dil paketi bilgisayarınızda kurulu değil.\n\n"
+            f"Canlı Çeviri'de bu dili okuyabilmek için dil paketini şimdi indirip kurmak ister misiniz?\n\n"
+            f"(Evet derseniz Windows kurulumu başlatılır; yönetici izni gerekebilir. "
+            f"Dil paketi kurmadan tek seferlik F9 / Sayfa Çevirisi de kullanabilirsiniz.)",
+            parent=self.root,
+        )
+        if not ask:
+            return
+
+        bcp_map = {
+            "en": "en-US",
+            "zh-Hans": "zh-CN",
+            "zh-Hant": "zh-TW",
+            "ja": "ja-JP",
+            "ko": "ko-KR",
+            "ru": "ru-RU",
+            "de": "de-DE",
+            "fr": "fr-FR",
+            "es": "es-ES",
+            "ar": "ar-SA",
+            "tr": "tr-TR",
+        }
+        bcp_tag = bcp_map.get(src_code, src_code)
+        self.set_status(f"⏳ '{display_name}' Windows OCR paketi indiriliyor...", "#f59e0b")
+        self.log(f"⬇ '{display_name}' ({bcp_tag}) Windows OCR dil paketi kurulumu başlatılıyor...")
+
+        def _install_worker():
+            import subprocess
+            ok = False
+            try:
+                ps_script = (
+                    f"try {{ Install-Language -Language '{bcp_tag}' -ErrorAction Stop }} "
+                    f"catch {{ Add-WindowsCapability -Online -Name 'Language.OCR~~~{bcp_tag}~0.0.1.0' -ErrorAction Stop }}"
+                )
+                elev_cmd = (
+                    f"Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden "
+                    f"-ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command \"{ps_script}\"'"
+                )
+                res = subprocess.run(
+                    ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", elev_cmd],
+                    capture_output=True, text=True, timeout=300, creationflags=0x08000000
+                )
+                if res.returncode == 0:
+                    try:
+                        import winocr
+                        from PIL import Image
+                        winocr.recognize_pil_sync(Image.new("RGB", (32, 32), (255, 255, 255)), src_code)
+                        ok = True
+                    except Exception:
+                        ok = False
+            except Exception:
+                ok = False
+
+            def _finish():
+                if ok:
+                    self.log(f"✅ '{display_name}' OCR dil paketi kuruldu ve hazır!")
+                    self.set_status(f"✅ '{display_name}' OCR hazır", "#10b981")
+                    messagebox.showinfo("Kurulum Tamamlandı", f"'{display_name}' Windows OCR dil paketi başarıyla kuruldu!", parent=self.root)
+                else:
+                    self.log(f"ℹ️ Otomatik kurulum tamamlanamadı; Windows Dil Ayarları açılıyor...")
+                    self.set_status("ℹ️ Windows Dil Ayarları'ndan dili ekleyin", "#f59e0b")
+                    try:
+                        os.startfile("ms-settings:regionlanguage")
+                    except Exception:
+                        pass
+                    messagebox.showinfo(
+                        "Manuel Dil Ekleme",
+                        f"Açılan Windows Ayarları penceresinden 'Dil ekle'ye tıklayıp '{display_name}' dilini ekleyin.\n\n"
+                        f"Kurulum bitince Canlı Çeviri bu dili otomatik okuyacaktır.",
+                        parent=self.root,
+                    )
+
+            try:
+                self.root.after(0, _finish)
+            except Exception:
+                pass
+
+        threading.Thread(target=_install_worker, daemon=True).start()
+
     def on_target_lang_change(self, event=None):
         chosen_display = self.target_lang_var.get()
         code = self.lang_display_map.get(chosen_display, "tr")
@@ -1426,6 +1615,51 @@ class VunoApp:
         self.log(f"🌍 Hedef çeviri dili değiştirildi: {chosen_display} ({code.upper()})")
         self.set_status(f"● Hedef dil: {chosen_display}", "#00E5FF")
         self.last_seen_text = ""
+
+    def _engine_has_key(self, code):
+        key_field = self._ENGINE_KEY_FIELDS.get(code)
+        if not key_field:
+            return True
+        return bool(str(self.config.get(key_field, "") or "").strip())
+
+    def _refresh_engine_selector(self):
+        if not hasattr(self, "cb_engine") or not self.cb_engine.winfo_exists():
+            return
+        t = self.get_theme_dict()
+        display_items = []
+        missing_flags = []
+        self.engine_display_to_code = {}
+        self.engine_code_to_display = {}
+
+        for base_name, code in self._ENGINE_DEFS:
+            missing = not self._engine_has_key(code)
+            disp = f"{base_name} (API bulunamadı)" if missing else base_name
+            display_items.append(disp)
+            missing_flags.append(missing)
+            self.engine_display_to_code[disp] = code
+            self.engine_code_to_display[code] = disp
+
+        cur_engine = self.config.get("engine", "gemini_lite")
+        if cur_engine not in self.engine_code_to_display:
+            cur_engine = "gemini_lite"
+            self.config["engine"] = cur_engine
+            save_config(self.config)
+
+        cur_disp = self.engine_code_to_display[cur_engine]
+        self.cb_engine.configure(values=display_items)
+        self.engine_var.set(cur_disp)
+        self.cb_engine.set(cur_disp)
+
+        cur_missing = not self._engine_has_key(cur_engine)
+        self.cb_engine.configure(text_color=t["danger"] if cur_missing else t["text_primary"])
+
+        menu = getattr(self.cb_engine, "_dropdown_menu", None)
+        if menu is not None:
+            for idx, is_missing in enumerate(missing_flags):
+                try:
+                    menu.entryconfigure(idx, foreground=t["danger"] if is_missing else t["text_primary"])
+                except Exception:
+                    pass
 
     def on_engine_change(self, event=None):
         selected_text = self.cb_engine.get()
@@ -1450,10 +1684,15 @@ class VunoApp:
         self.config["engine"] = val
         save_config(self.config)
         self.translator.set_engine(val)
+        self._refresh_engine_selector()
         self.last_seen_text = ""
         if val == "none":
             self.log("⚙ Çalışma modu: Çeviri Kapalı (Orijinal Altyazı / Metin Doğrudan Seslendirilecek)")
             self.set_status("● Dublaj: Çevirisiz Doğrudan Okuma Modu", "#10b981")
+        elif not self._engine_has_key(val):
+            clean_name = self.engine_code_to_display.get(val, val)
+            self.log(f"⚠️ {clean_name} — Ayarlar'dan API anahtarı girilmediği için ücretsiz yedek kullanılacak.")
+            self.set_status(f"⚠️ {clean_name}", "#ef4444")
         else:
             self.log(f"⚙ Çeviri motoru değiştirildi: {selected_text}")
             short_title = selected_text.split("(")[0].strip()
@@ -1465,9 +1704,8 @@ class VunoApp:
             return ""
         import unicodedata
         import re
-        nfkd = unicodedata.normalize('NFKD', str(t))
-        ascii_text = ''.join(c for c in nfkd if not unicodedata.combining(c))
-        return re.sub(r'[^a-zA-Z0-9]+', '', ascii_text).lower()
+        norm_text = unicodedata.normalize('NFKC', str(t))
+        return re.sub(r'[^\w]+', '', norm_text, flags=re.UNICODE).replace('_', '').lower()
 
     @classmethod
     def _is_same_text(cls, t1, t2):
@@ -1527,7 +1765,7 @@ class VunoApp:
         speech lag, catch up with fast video dialogues, and prevent cutoffs.
         """
         base_rate_str = self.config.get("tts_rate", "+15%")
-        if not self.config.get("adaptive_dubbing_speed", True):
+        if not self.config.get("adaptive_dubbing_speed", False):
             return base_rate_str
 
         try:
@@ -1757,7 +1995,7 @@ class VunoApp:
                         cost_str = ""
 
                     eff_rate = rate or adapted_rate
-                    if self.config.get("adaptive_dubbing_speed", True) and eff_rate:
+                    if self.config.get("adaptive_dubbing_speed", False) and eff_rate:
                         rate_badge = f" [⚡ Hız: {eff_rate}]"
                     else:
                         rate_badge = ""
@@ -1798,12 +2036,13 @@ class VunoApp:
         self.stop_event.clear()
         self.last_seen_text = ""
         self.recent_spoken_history.clear()
+        self.translator.clear_context()
         self._last_spoken_tr = ""
         self.is_dubbing_only_mode = dubbing_only
         t = self.get_theme_dict()
 
         # Determine whether to use Sequential Film Queue mode or Interactive Game mode
-        is_queue = dubbing_only or self.config.get("dubbing_queue_mode", True)
+        is_queue = dubbing_only or self.config.get("dubbing_queue_mode", False)
         self.tts.set_queue_mode(is_queue)
 
         if dubbing_only:
@@ -1857,6 +2096,8 @@ class VunoApp:
 
         self.update_dubbing_info_bar()
 
+        self._live_trans_queue = None
+        self._live_trans_worker_alive = False
         self.last_text_seen_time = time.time()
         self.auto_thread = threading.Thread(target=self._auto_translate_loop, daemon=True)
         self.auto_thread.start()
@@ -1879,8 +2120,48 @@ class VunoApp:
         self.is_dubbing_only_mode = False
         self.root.update_idletasks()
 
+    def _enqueue_live_translation(self, text):
+        q = getattr(self, "_live_trans_queue", None)
+        if q is None:
+            import queue as _q
+            q = _q.Queue(maxsize=5)
+            self._live_trans_queue = q
+
+        t_obj = getattr(self, "_live_trans_thread", None)
+        if t_obj is None or not t_obj.is_alive():
+            def _trans_worker(my_q=q):
+                while not self.stop_event.is_set() and self._live_trans_queue is my_q:
+                    try:
+                        item_text = my_q.get(timeout=0.25)
+                    except Exception:
+                        continue
+                    try:
+                        if self.stop_event.is_set() or self._live_trans_queue is not my_q:
+                            break
+                        tr = self.translator.translate_text(item_text)
+                        self._gemini_request_count = getattr(self, "_gemini_request_count", 0) + 1
+                        self._gemini_total_tokens = getattr(self, "_gemini_total_tokens", 0) + int(len(item_text) * 1.3)
+                        if tr and not self.stop_event.is_set():
+                            self.root.after(0, lambda o=item_text, t=tr: self._apply_translation_result(o, t))
+                    except Exception as te:
+                        paths.append_log(f"[LiveTranslate Worker Error]: {te}")
+                    finally:
+                        my_q.task_done()
+
+            t_obj = threading.Thread(target=_trans_worker, daemon=True)
+            self._live_trans_thread = t_obj
+            t_obj.start()
+
+        while q.full():
+            try:
+                q.get_nowait()
+                q.task_done()
+            except Exception:
+                break
+        q.put_nowait(text)
+
     def _auto_translate_loop(self):
-        interval = max(0.25, self.config.get("auto_interval_ms", 350) / 1000.0)
+        interval = max(0.12, min(0.20, self.config.get("auto_interval_ms", 350) / 1000.0))
         auto_clear_sec = self.config.get("auto_clear_sec", 6)
         self.ocr_engine.reset_frame_signature()
 
@@ -1902,12 +2183,13 @@ class VunoApp:
                             time.sleep(interval)
                             continue
 
-                img = self.ocr_engine.capture_region(region, skip_unchanged=True)
+                is_dub = getattr(self, "is_dubbing_only_mode", False) or self.config.get("engine") == "none"
+                src_cfg_lang = self.config.get("source_lang", "en")
+                add_margin = (not is_dub) and (src_cfg_lang not in ("zh-Hans", "zh-Hant", "ja", "ko"))
+                img = self.ocr_engine.capture_region(region, skip_unchanged=True, add_nameplate_margin=add_margin)
                 if img is None or self.ocr_engine.is_unchanged(img):
                     time.sleep(interval)
                     continue
-
-                is_dub = getattr(self, "is_dubbing_only_mode", False) or self.config.get("engine") == "none"
                 if is_dub:
                     # Dublaj Modu: Altyazı dilini otomatik veya kullanıcı seçimine göre belirle
                     dub_opt = self.config.get("dubbing_ocr_lang", "auto")
@@ -1920,7 +2202,7 @@ class VunoApp:
                         # Kokoro saf İngilizce TTS motorudur; diğerleri (Arnold, Ahmet) film dublajında Türkçe altyazı okur
                         ocr_lang = "en" if prov == "kokoro" else "tr"
                 else:
-                    ocr_lang = "en"
+                    ocr_lang = self.config.get("source_lang", "en")
                 text = self.ocr_engine.extract_text(img, lang=ocr_lang, is_dubbing=is_dub)
 
                 if text:
@@ -1964,7 +2246,7 @@ class VunoApp:
                         c_rt = self._clean_for_comparison(rt)
                         # Multi-word substring/prefix check: prevent re-speaking rolling subtitle lines
                         if c_text and c_rt and (c_text in c_rt or c_rt in c_text):
-                            if min(len(c_text), len(c_rt)) / max(len(c_text), len(c_rt)) > 0.70:
+                            if min(len(c_text), len(c_rt)) / max(len(c_text), len(c_rt)) > 0.88:
                                 already_spoken = True
                                 break
 
@@ -1984,15 +2266,9 @@ class VunoApp:
                     self.last_text_seen_time = now
 
                     if is_dub:
-                        translated = text
+                        self.root.after(0, lambda o=text, t=text: self._apply_translation_result(o, t))
                     else:
-                        translated = self.translator.translate_text(text)
-                        # Track Gemini usage (rough token estimate: ~1.3 tokens per character)
-                        self._gemini_request_count = getattr(self, "_gemini_request_count", 0) + 1
-                        self._gemini_total_tokens = getattr(self, "_gemini_total_tokens", 0) + int(len(text) * 1.3)
-
-                    if translated:
-                        self.root.after(0, lambda o=text, t=translated: self._apply_translation_result(o, t))
+                        self._enqueue_live_translation(text)
 
                 elif not text and self.last_seen_text:
                     now = time.time()
@@ -2046,6 +2322,26 @@ class VunoApp:
             self.is_auto_running = False
             self.btn_auto.config(text="Canlı Çeviriyi Başlat", bg=self.get_theme_dict()["accent"], fg=self.get_theme_dict()["accent_fg"])
 
+        # Eski balonları temizle ki yeni ekran görüntüsüne girmesin
+        if getattr(self, "bubble_overlay", None):
+            self.bubble_overlay.clear()
+
+        # Seçili bölge Vuno Çeviri'nin kendi penceresiyle çakışıyorsa, yakalama anında pencereyi geçici gizle
+        self._bubble_hid_root = False
+        try:
+            if self.root.winfo_viewable():
+                rx, ry, rw, rh = int(region[0]), int(region[1]), int(region[2]), int(region[3])
+                wx, wy = self.root.winfo_rootx(), self.root.winfo_rooty()
+                ww, wh = self.root.winfo_width(), self.root.winfo_height()
+                overlaps = not (rx + rw <= wx or wx + ww <= rx or ry + rh <= wy or wy + wh <= ry)
+                if overlaps:
+                    self._bubble_hid_root = True
+                    self.root.withdraw()
+                    self.root.after(140, lambda: threading.Thread(target=self._run_bubble_translate, daemon=True).start())
+                    return
+        except Exception:
+            self._bubble_hid_root = False
+
         threading.Thread(target=self._run_bubble_translate, daemon=True).start()
 
     def clear_bubble_overlay(self):
@@ -2082,6 +2378,10 @@ class VunoApp:
                 img = _IG.grab(bbox=(rx, ry, rx + rw, ry + rh), all_screens=True)
                 if img:
                     img = img.convert("RGB")
+
+            if getattr(self, "_bubble_hid_root", False):
+                self._bubble_hid_root = False
+                self.root.after(0, self.root.deiconify)
 
             if img is None:
                 def on_cap_fail():
@@ -2195,13 +2495,14 @@ class VunoApp:
         TEXT = t["text_primary"]
         BG_SUB = t["bg_card_sub"]
 
-        hdr = WFrame(modal, bg=t["bg_card"], height=64, corner_radius=0)
+        hdr = tk.Frame(modal, bg=t["bg_card"], height=64)
+        hdr.pack_propagate(False)
         hdr.pack(fill=tk.X)
-        WLabel(hdr, text="Kredi Raporu", fg=t["text_primary"], font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=16, pady=(10, 0))
-        WLabel(
+        tk.Label(hdr, text="Kredi Raporu", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 14, "bold")).pack(anchor="w", padx=16, pady=(10, 0))
+        tk.Label(
             hdr,
             text=datetime.datetime.now().strftime("%d.%m.%Y %H:%M"),
-            fg=MUTED, font=("Segoe UI", 12)
+            bg=t["bg_card"], fg=MUTED, font=("Segoe UI", 10)
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
         # ── Scrollable body ──────────────────────────────────────────────────────
@@ -2215,11 +2516,11 @@ class VunoApp:
 
         def row(parent, label, value, val_color=None):
             f = tk.Frame(parent, bg=CARD)
-            f.pack(fill=tk.X, pady=1)
+            f.pack(fill=tk.X, pady=2)
             tk.Label(f, text=label, bg=CARD, fg=MUTED,
-                     font=("Segoe UI", 8), width=26, anchor=tk.W).pack(side=tk.LEFT)
+                     font=("Segoe UI", 10), width=24, anchor=tk.W).pack(side=tk.LEFT)
             tk.Label(f, text=value, bg=CARD, fg=val_color or TEXT,
-                     font=("Segoe UI", 8, "bold"), anchor=tk.W).pack(side=tk.LEFT)
+                     font=("Segoe UI", 10, "bold"), anchor=tk.W).pack(side=tk.LEFT)
 
         def bar(parent, used, total, color=GREEN):
             """Draws a progress bar for used/total."""
@@ -2316,12 +2617,12 @@ class VunoApp:
         else:
             row(google_card, "Durum:", "Aktif değil.", MUTED)
 
-        row(google_card, "Ücretsiz Kota (Aylık):", "Chirp HD: 1M / WaveNet: 1M karakter", MUTED)
+        row(google_card, "Kota Bilgisi:", "Sağlayıcı kotasına tabi (Google Cloud)", MUTED)
         row(google_card, "Bu Oturumda Sentez:", f"{goog_synth_count} istek", CYAN)
         row(google_card, "Bu Oturumda Karakter:", f"{goog_char_count:,} karakter", CYAN)
         tk.Label(google_card,
-                 text="ℹ️  Google kalan kotasını API üzerinden doğrudan sunmuyor. Cloud Console → IAM & Admin → Quotas bölümünden izleyin.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 7), wraplength=460, justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
+                 text="Bilgi: Google kalan kotasını API üzerinden doğrudan sunmuyor. Cloud Console → IAM & Admin → Quotas bölümünden kontrol edebilirsiniz.",
+                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
 
         # ─────────────────────────────────────────────────────────────────────────
         # 3. Gemini (Translation Engine)
@@ -2329,13 +2630,13 @@ class VunoApp:
         # Determine engine label from config
         _engine_code = self.config.get("engine", "gemini_lite")
         _engine_label_map = {
-            "gemini_lite": "Gemini 3.1 Flash-Lite (Google AI)",
+            "gemini_lite": "Gemini 3.1 Flash-Lite",
             "gemini":      "Gemini 2.5 Flash",
             "groq":        f"Groq Cloud ({self.config.get('groq_model', 'openai/gpt-oss-120b')})",
-            "deepl":       "DeepL API (Edebi & Kusursuz)",
-            "bing":        "Microsoft Bing (Ücretsiz & Anahtarsız)",
+            "deepl":       "DeepL API",
+            "bing":        "Microsoft Bing",
             "azure":       f"Microsoft Azure Translator ({self.config.get('azure_translator_region', 'global')})",
-            "mymemory":    "MyMemory (Ücretsiz Web Yedeği)",
+            "mymemory":    "MyMemory",
         }
         _engine_label = _engine_label_map.get(_engine_code, _engine_code)
 
@@ -2345,22 +2646,22 @@ class VunoApp:
 
         if _engine_code in ("gemini_lite", "gemini"):
             active_key = self.config.get("gemini_api_key", "")
-            limit_desc = "1.500 istek/gün, 1M token/dk (AI Studio Ücretsiz)"
+            limit_desc = "Sağlayıcı kotasına tabi (Google AI Studio)"
         elif _engine_code == "groq":
             active_key = self.config.get("groq_api_key", "")
-            limit_desc = "30 istek/dk, 14.400 istek/gün (Groq Ücretsiz Tier)"
+            limit_desc = "Sağlayıcı limitlerine tabi (Groq Cloud)"
         elif _engine_code == "deepl":
             active_key = self.config.get("deepl_api_key", "")
-            limit_desc = "500.000 karakter/ay (DeepL Free API)"
+            limit_desc = "Sağlayıcı kotasına tabi (DeepL API)"
         elif _engine_code == "bing":
             active_key = "Gerekmez"
-            limit_desc = "Tamamen Ücretsiz & Anahtarsız (Microsoft Neural Web API)"
+            limit_desc = "Web servisi (sağlayıcı limitlerine tabi)"
         elif _engine_code == "azure":
             active_key = self.config.get("azure_translator_key", "")
-            limit_desc = "2.000.000 karakter/ay (Azure Translator Free F0 Tier)"
+            limit_desc = "Sağlayıcı kotasına tabi (Azure Translator)"
         else:
             active_key = "Gerekmez"
-            limit_desc = "Sınırsız (MyMemory Web API)"
+            limit_desc = "Web servisi (MyMemory limitlerine tabi)"
 
         row(gem_card, "Aktif Model / Motor:", _engine_label, PURPLE)
         has_k = bool(active_key and active_key != "Gerekmez")
@@ -2402,16 +2703,16 @@ class VunoApp:
             threading.Thread(target=fetch_deepl_live, daemon=True).start()
 
         tk.Label(gem_card,
-                 text="ℹ️  API sağlayıcınızın detaylı anlık harcama grafiğini konsol panelinden takip edebilirsiniz.",
-                 bg=CARD, fg=MUTED, font=("Segoe UI", 7), wraplength=460, justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
+                 text="Bilgi: API sağlayıcınızın detaylı anlık harcama ve kota durumunu kendi geliştirici panelinizden takip edebilirsiniz.",
+                 bg=CARD, fg=MUTED, font=("Segoe UI", 9), wraplength=540, justify=tk.LEFT).pack(anchor=tk.W, pady=(4, 0))
 
 
         # ─────────────────────────────────────────────────────────────────────────
         # 4. Edge-TTS
         # ─────────────────────────────────────────────────────────────────────────
-        edge_card = make_card(body, "🆓  Edge-TTS (Ücretsiz — Microsoft)", GREEN)
-        row(edge_card, "Ücret:", "Tamamen Ücretsiz", GREEN)
-        row(edge_card, "Kota Limiti:", "Yok (Microsoft sunucusu)", GREEN)
+        edge_card = make_card(body, "🔊  Edge-TTS (Microsoft)", GREEN)
+        row(edge_card, "Kullanım:", "Anahtar gerektirmez (Web servisi)", GREEN)
+        row(edge_card, "Kota Limiti:", "Sağlayıcı limitlerine tabi", MUTED)
         if prov == "edge_tts":
             row(edge_card, "Durum:", "✅ Aktif", GREEN)
         else:
@@ -2420,10 +2721,10 @@ class VunoApp:
         # ─────────────────────────────────────────────────────────────────────────
         # 5. Piper TTS (Yerel Offline)
         # ─────────────────────────────────────────────────────────────────────────
-        piper_card = make_card(body, "🖥️  Piper TTS (100% Offline — Donanım Tabanlı)", GREEN)
-        row(piper_card, "Ücret & Maliyet:", "0 TL — Tamamen Ücretsiz", GREEN)
-        row(piper_card, "İnternet:", "SIFIR (Tamamen Çevrimdışı / Offline)", GREEN)
-        row(piper_card, "Donanım Tüketimi:", "CPU ONNX Optimize (~50ms yanıt, 0 FPS kaybı)", CYAN)
+        piper_card = make_card(body, "🖥️  Piper TTS (Yerel — Donanım Tabanlı)", GREEN)
+        row(piper_card, "Çalışma Modu:", "Yerel & Çevrimdışı (API maliyeti yok)", GREEN)
+        row(piper_card, "İnternet:", "Gerekmez (Çevrimdışı / Offline)", GREEN)
+        row(piper_card, "Donanım Tüketimi:", "CPU ONNX Optimize", CYAN)
         if prov == "piper":
             row(piper_card, "Durum:", "✅ Aktif", GREEN)
         else:
@@ -2533,8 +2834,15 @@ class VunoApp:
                 )
             if hasattr(self, "lbl_narrator") and self.lbl_narrator.winfo_exists():
                 self.lbl_narrator.configure(bg=t["bg_card"], fg=t["text_secondary"])
+            if hasattr(self, "lbl_src_lang") and self.lbl_src_lang.winfo_exists():
+                self.lbl_src_lang.configure(bg=t["bg_card"], fg=t["text_secondary"])
             if hasattr(self, "lbl_lang") and self.lbl_lang.winfo_exists():
                 self.lbl_lang.configure(bg=t["bg_card"], fg=t["text_secondary"])
+            if hasattr(self, "chk_topmost") and self.chk_topmost.winfo_exists():
+                self.chk_topmost.configure(fg=t["text_secondary"])
+            if hasattr(self, "chk_clipboard") and self.chk_clipboard.winfo_exists():
+                self.chk_clipboard.configure(fg=t["text_secondary"])
+            self._refresh_engine_selector()
             if hasattr(self, "btn_toggle_overlay") and self.btn_toggle_overlay.winfo_exists():
                 self.btn_toggle_overlay.configure(bg=t["btn_sec_bg"], fg=t["accent"], activebackground=t["border"])
             if hasattr(self, "font_frame") and self.font_frame.winfo_exists():
@@ -2611,6 +2919,60 @@ class VunoApp:
             except Exception:
                 pass
 
+    def toggle_subtitle_lock(self):
+        new_state = not bool(self.config.get("subtitle_locked", False))
+        self.config["subtitle_locked"] = new_state
+        save_config(self.config)
+        self.overlay.set_locked(new_state)
+        if new_state:
+            self.log("🔒 Altyazı kilitlendi (fare tıklaması alta geçer).")
+            self.set_status("🔒 Altyazı kilitli (tıklama geçirgen)", "#00E5FF")
+        else:
+            self.log("🔓 Altyazı kilidi açıldı (sürüklenebilir).")
+            self.set_status("🔓 Altyazı kilidi açık", "#10b981")
+
+    def toggle_clipboard_watch(self):
+        enabled = bool(self.clipboard_var.get())
+        if enabled:
+            try:
+                self._last_clip_text = self.root.clipboard_get().strip()
+            except Exception:
+                self._last_clip_text = ""
+            self.log("📋 Pano Çevirisi (Clipboard Watch) açıldı — kopyaladığınız (Ctrl+C) metinler otomatik çevrilecek.")
+            self.set_status("📋 Pano çevirisi aktif (Ctrl+C dinleniyor...)", "#00E5FF")
+            self.overlay.show()
+            self._clipboard_poll_tick()
+        else:
+            job = getattr(self, "_clip_poll_job", None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+                self._clip_poll_job = None
+            self.log("📋 Pano Çevirisi kapatıldı.")
+            self.set_status("● Pano çevirisi durduruldu", "#8892b0")
+
+    def _clipboard_poll_tick(self):
+        if not getattr(self, "clipboard_var", None) or not self.clipboard_var.get():
+            return
+        try:
+            clip = self.root.clipboard_get()
+            clip = clip.strip() if isinstance(clip, str) else ""
+            if clip and len(clip) <= 1500 and clip != getattr(self, "_last_clip_text", ""):
+                self._last_clip_text = clip
+                def _clip_worker(src=clip):
+                    try:
+                        tr = self.translator.translate_text(src)
+                        if tr:
+                            self.root.after(0, lambda o=src, t=tr: self._apply_translation_result(o, t))
+                    except Exception as ce:
+                        paths.append_log(f"[Clipboard Translate Error]: {ce}")
+                threading.Thread(target=_clip_worker, daemon=True).start()
+        except Exception:
+            pass
+        self._clip_poll_job = self.root.after(500, self._clipboard_poll_tick)
+
     def _popup_header_menu(self):
         """Header'daki ☰ butonundan temalı açılır menüyü gösterir."""
         t = self.get_theme_dict()
@@ -2620,6 +2982,12 @@ class VunoApp:
             activebackground=t["accent"], activeforeground=t["accent_fg"],
             bd=1, relief=tk.SOLID, font=("Segoe UI", 9),
         )
+        locked = bool(self.config.get("subtitle_locked", False))
+        menu.add_command(
+            label=("🔓   Altyazı Kilidini Aç" if locked else "🔒   Altyazıyı Kilitle (Tıklama Geçirgen)"),
+            command=self.toggle_subtitle_lock
+        )
+        menu.add_separator()
         menu.add_command(label="🔄   Güncellemeyi Kontrol Et",
                          command=lambda: self.check_updates_ui(silent=False))
         menu.add_command(label="📜   Lisans & Gizlilik Politikası",
@@ -3118,7 +3486,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
         modal.bind("<MouseWheel>", _on_modal_wheel)
 
-        def make_secret_entry(parent, value, card_bg, font=("Segoe UI", 10), padx=10, pady=2, pack_parent=True):
+        def make_secret_entry(parent, value, card_bg, font=("Segoe UI", 10), padx=10, pady=2, pack_parent=True, test_fn=None):
             row = tk.Frame(parent, bg=card_bg)
             if pack_parent:
                 row.pack(fill=tk.X, padx=padx, pady=pady)
@@ -3135,6 +3503,47 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
                 ent.configure(show="" if hidden else "•")
                 btn_eye.configure(text="Gizle" if hidden else "Göster")
 
+            btn_clear = WButton(
+                row, text="Sil", bg=t["btn_sec_bg"], fg=t["danger"],
+                font=("Segoe UI", 11, "bold"), command=lambda: ent.delete(0, tk.END)
+            )
+            btn_clear.configure(width=48, height=32)
+            btn_clear.pack(side=tk.RIGHT, padx=(4, 0))
+
+            if test_fn is not None:
+                lbl_test = tk.Label(parent if pack_parent else row.master, text="", bg=card_bg, fg=t["text_secondary"], font=("Segoe UI", 9))
+
+                def _run_test():
+                    key_val = ent.get().strip()
+                    if not key_val:
+                        lbl_test.config(text="⚠️ Önce bir API anahtarı girin.", fg=t["warning"])
+                        if not lbl_test.winfo_ismapped():
+                            lbl_test.pack(anchor=tk.W, padx=padx if pack_parent else 10, pady=(0, 2))
+                        return
+                    btn_test.configure(state="disabled", text="...")
+                    lbl_test.config(text="⏳ Anahtar doğrulanıyor...", fg=t["warning"])
+                    if not lbl_test.winfo_ismapped():
+                        lbl_test.pack(anchor=tk.W, padx=padx if pack_parent else 10, pady=(0, 2))
+
+                    def _bg():
+                        ok, msg = test_fn(key_val)
+                        def _ui():
+                            if btn_test.winfo_exists():
+                                btn_test.configure(state="normal", text="Test")
+                            if lbl_test.winfo_exists():
+                                lbl_test.config(text=msg, fg=t["success"] if ok else t["danger"])
+                        if modal.winfo_exists():
+                            modal.after(0, _ui)
+
+                    threading.Thread(target=_bg, daemon=True).start()
+
+                btn_test = WButton(
+                    row, text="Test", bg=t["btn_sec_bg"], fg=t["accent"],
+                    font=("Segoe UI", 11, "bold"), command=_run_test
+                )
+                btn_test.configure(width=54, height=32)
+                btn_test.pack(side=tk.RIGHT, padx=(4, 0))
+
             btn_eye = WButton(
                 row, text="Göster", bg=t["btn_sec_bg"], fg=t["btn_sec_fg"],
                 font=("Segoe UI", 11, "bold"), command=_toggle_eye
@@ -3142,6 +3551,71 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             btn_eye.configure(width=68, height=32)
             btn_eye.pack(side=tk.RIGHT)
             return ent, row
+
+        def _test_gemini_key(key):
+            try:
+                mods = fetch_gemini_models(key)
+                if mods:
+                    return True, f"✅ Geçerli ({len(mods)} model erişilebilir)"
+                return False, "❌ Geçersiz anahtar veya model bulunamadı"
+            except Exception as exc:
+                return False, f"❌ Hata: {str(exc)[:50]}"
+
+        def _test_groq_key(key):
+            try:
+                from translator import fetch_groq_models
+                mods = fetch_groq_models(key)
+                if mods:
+                    return True, f"✅ Geçerli ({len(mods)} model erişilebilir)"
+                return False, "❌ Geçersiz anahtar veya bağlantı hatası"
+            except Exception as exc:
+                return False, f"❌ Hata: {str(exc)[:50]}"
+
+        def _test_deepl_key(key):
+            try:
+                ep = "https://api-free.deepl.com/v2/usage" if key.endswith(":fx") else "https://api.deepl.com/v2/usage"
+                r = requests.get(ep, headers={"Authorization": f"DeepL-Auth-Key {key}"}, timeout=5)
+                if r.status_code == 200:
+                    d = r.json()
+                    rem = max(0, d.get("character_limit", 0) - d.get("character_count", 0))
+                    return True, f"✅ Geçerli (kalan kota: {rem:,} karakter)"
+                return False, f"❌ Hata (HTTP {r.status_code})"
+            except Exception as exc:
+                return False, f"❌ Bağlantı hatası: {str(exc)[:45]}"
+
+        def _test_azure_key(key):
+            try:
+                reg = azure_region_entry.get().strip() or "global"
+                ep = "https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=tr"
+                r = requests.post(
+                    ep,
+                    headers={"Ocp-Apim-Subscription-Key": key, "Ocp-Apim-Subscription-Region": reg, "Content-Type": "application/json"},
+                    json=[{"text": "hi"}],
+                    timeout=5
+                )
+                if r.status_code == 200:
+                    return True, "✅ Geçerli (Azure bağlantısı başarılı)"
+                return False, f"❌ Hata (HTTP {r.status_code})"
+            except Exception as exc:
+                return False, f"❌ Bağlantı hatası: {str(exc)[:45]}"
+
+        def _test_google_tts_key(key):
+            try:
+                r = requests.get(f"https://texttospeech.googleapis.com/v1/voices?key={key}", timeout=5)
+                if r.status_code == 200:
+                    return True, "✅ Geçerli (Google Cloud TTS aktif)"
+                return False, f"❌ Hata (HTTP {r.status_code})"
+            except Exception as exc:
+                return False, f"❌ Bağlantı hatası: {str(exc)[:45]}"
+
+        def _test_eleven_key(key):
+            try:
+                r = requests.get("https://api.elevenlabs.io/v1/user", headers={"xi-api-key": key}, timeout=5)
+                if r.status_code == 200:
+                    return True, "✅ Geçerli (ElevenLabs bağlantısı başarılı)"
+                return False, f"❌ Hata (HTTP {r.status_code})"
+            except Exception as exc:
+                return False, f"❌ Bağlantı hatası: {str(exc)[:45]}"
 
         # =========================================================================
         # TAB 1: 🌐 ÇEVİRİ MOTORLARI
@@ -3175,7 +3649,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")
         ).pack(anchor=tk.W, padx=10, pady=(4, 2))
 
-        api_entry, _ = make_secret_entry(card_gem, self.config.get("gemini_api_key", ""), t["bg_card"])
+        api_entry, _ = make_secret_entry(card_gem, self.config.get("gemini_api_key", ""), t["bg_card"], test_fn=_test_gemini_key)
 
         gem_row = tk.Frame(card_gem, bg=t["bg_card"])
         gem_row.pack(fill=tk.X, padx=10, pady=4)
@@ -3285,7 +3759,8 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
                         lbl_gem_fetch_info.config(text=f"✅ {len(models)} aktif model bulundu ve kaydedildi.", fg=t["success"])
                     else:
                         lbl_gem_fetch_info.config(text="❌ Modeller çekilemedi. API anahtarını kontrol edin.", fg=t["danger"])
-                modal.after(0, _done)
+                if modal.winfo_exists():
+                    modal.after(0, lambda: modal.winfo_exists() and _done())
             import threading
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -3304,7 +3779,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")
         ).pack(anchor=tk.W, padx=10, pady=(4, 2))
 
-        groq_entry, _ = make_secret_entry(card_groq, self.config.get("groq_api_key", ""), t["bg_card"])
+        groq_entry, _ = make_secret_entry(card_groq, self.config.get("groq_api_key", ""), t["bg_card"], test_fn=_test_groq_key)
 
         groq_row = tk.Frame(card_groq, bg=t["bg_card"])
         groq_row.pack(fill=tk.X, padx=10, pady=4)
@@ -3347,15 +3822,16 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         cb_groq_model.pack(side=tk.LEFT, padx=8)
 
         btn_fetch_groq = WButton(
-            groq_row, text="🔄 Modelleri Çek",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 8, "bold"),
-            bd=0, padx=8, pady=3, cursor="hand2"
+            groq_row, text="Modelleri Çek",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 11, "bold"),
+            bd=0, padx=10, pady=4, cursor="hand2"
         )
+        btn_fetch_groq.configure(height=32)
         btn_fetch_groq.pack(side=tk.LEFT, padx=4)
 
         lbl_cur_groq_selected = tk.Label(
             card_groq, text=f"📌 Aktif Seçili Model: {cur_groq_mod}",
-            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 8, "bold")
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 9, "bold")
         )
         lbl_cur_groq_selected.pack(anchor=tk.W, padx=10, pady=(2, 2))
 
@@ -3367,7 +3843,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
         cb_groq_model.bind("<<ComboboxSelected>>", on_groq_combobox_change)
 
-        lbl_groq_fetch_info = tk.Label(card_groq, text="", bg=t["bg_card"], fg=t["success"], font=("Segoe UI", 8))
+        lbl_groq_fetch_info = tk.Label(card_groq, text="", bg=t["bg_card"], fg=t["success"], font=("Segoe UI", 9))
         lbl_groq_fetch_info.pack(anchor=tk.W, padx=10)
 
         def do_fetch_groq_models():
@@ -3375,12 +3851,12 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             if not k:
                 lbl_groq_fetch_info.config(text="⚠️ Önce API anahtarınızı girin.", fg=t["warning"])
                 return
-            btn_fetch_groq.config(text="⏳ Çekiliyor...", state="disabled")
+            btn_fetch_groq.config(text="Çekiliyor...", state="disabled")
             def _worker():
                 from translator import fetch_groq_models
                 models = fetch_groq_models(k)
                 def _done():
-                    btn_fetch_groq.config(text="🔄 Modelleri Çek", state="normal")
+                    btn_fetch_groq.config(text="Modelleri Çek", state="normal")
                     if models:
                         self.config["groq_models_cached"] = models
                         save_config(self.config)
@@ -3420,24 +3896,45 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
         tk.Label(
             card_others,
-            text="• Microsoft Bing: Tamamen ücretsiz ve anahtarsız Neural MT motoru.\n"
-                 "• DeepL: Kusursuz edebi dilbilgisi için API anahtarı (örn: ...:fx) girilebilir.\n"
-                 "• Microsoft Azure: Aylık 2 milyon karakter ücretsiz resmi kurumsal çeviri.",
-            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 8), justify=tk.LEFT
+            text="• Microsoft Bing: Anahtar gerektirmeyen web tabanlı çeviri motoru.\n"
+                 "• DeepL: Edebi dilbilgisi için API anahtarı (örn: ...:fx) girilebilir.\n"
+                 "• Microsoft Azure: Resmi Azure Translator API anahtarı ile kullanılabilir (kota sağlayıcıya bağlıdır).",
+            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9), justify=tk.LEFT
         ).pack(anchor=tk.W, padx=10, pady=(2, 6))
 
         tk.Label(card_others, text="DeepL API Anahtarı:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=10)
-        deepl_entry, _ = make_secret_entry(card_others, self.config.get("deepl_api_key", ""), t["bg_card"], pady=(2, 6))
+        deepl_entry, _ = make_secret_entry(card_others, self.config.get("deepl_api_key", ""), t["bg_card"], pady=(2, 6), test_fn=_test_deepl_key)
 
         tk.Label(card_others, text="Azure Translator Anahtarı & Bölge:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=10)
         az_row = tk.Frame(card_others, bg=t["bg_card"])
         az_row.pack(fill=tk.X, padx=10, pady=(2, 6))
-        azure_key_entry, az_secret_row = make_secret_entry(az_row, self.config.get("azure_translator_key", ""), t["bg_card"], padx=0, pady=0, pack_parent=False)
+        azure_key_entry, az_secret_row = make_secret_entry(az_row, self.config.get("azure_translator_key", ""), t["bg_card"], padx=0, pady=0, pack_parent=False, test_fn=_test_azure_key)
         az_secret_row.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
 
         azure_region_entry = WEntry(az_row, bg=t["bg_input"], fg=t["text_primary"], insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID, width=12)
         azure_region_entry.pack(side=tk.RIGHT)
         azure_region_entry.insert(0, self.config.get("azure_translator_region", "global"))
+
+        # Card 4: Özel Sözlük / Terimçe (Glossary)
+        card_glossary = WCard(
+            sc_trans, text=" 📖 Özel Sözlük / Terimçe (Glossary) ",
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
+            bd=1, relief=tk.SOLID
+        )
+        card_glossary.pack(fill=tk.X, pady=(0, 8), ipady=4)
+        tk.Label(
+            card_glossary,
+            text="Her satıra 'Kaynak = Hedef' yazın (örn: Silverfall = Silverfall veya Guild = Lonca). Karakter/yer adlarının tutarlı çevrilmesini sağlar.",
+            bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9), wraplength=580, justify=tk.LEFT
+        ).pack(anchor=tk.W, padx=10, pady=(2, 4))
+        glossary_text = tk.Text(
+            card_glossary, height=4, bg=t["bg_input"], fg=t["text_primary"],
+            insertbackground=t["text_primary"], font=("Segoe UI", 10), bd=1, relief=tk.SOLID
+        )
+        glossary_text.pack(fill=tk.X, padx=10, pady=(0, 6))
+        existing_glossary = self.config.get("glossary", {}) or {}
+        if isinstance(existing_glossary, dict) and existing_glossary:
+            glossary_text.insert("1.0", "\n".join(f"{k} = {v}" for k, v in existing_glossary.items()))
 
         # =========================================================================
         # TAB 2: 🔊 SESLENDİRME (TTS)
@@ -3453,14 +3950,22 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         prov_sel_row.pack(fill=tk.X, padx=10, pady=6)
         tk.Label(prov_sel_row, text="Aktif TTS Motoru:", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
 
-        tts_providers = [
-            ("Microsoft Edge-TTS (Ücretsiz & Dahili)", "edge_tts"),
-            ("Piper TTS (Yerel / 100% Offline Sinir Ağı)", "piper"),
-            ("Kokoro TTS (Yerel / Ultra AI İngilizce & Global)", "kokoro"),
-            ("Google Çeviri TTS (Ücretsiz Web Yedeği)", "gtts"),
-            ("Google Cloud TTS (Chirp 3 HD & Wavenet)", "google_chirp"),
-            ("ElevenLabs (Ultra AI Türkçe)", "elevenlabs")
+        tts_provider_defs = [
+            ("Microsoft Edge-TTS (Anahtarsız)", "edge_tts", None),
+            ("Piper TTS (Yerel / Çevrimdışı)", "piper", None),
+            ("Kokoro TTS (Yerel / İngilizce)", "kokoro", None),
+            ("Google Çeviri TTS (Web)", "gtts", None),
+            ("Google Cloud TTS (Chirp 3 HD & Wavenet)", "google_chirp", "google_tts_key"),
+            ("ElevenLabs (AI Türkçe)", "elevenlabs", "elevenlabs_key"),
         ]
+        tts_providers = []
+        tts_missing_flags = []
+        for base_lbl, code, key_field in tts_provider_defs:
+            missing = bool(key_field) and not bool(str(self.config.get(key_field, "") or "").strip())
+            disp_lbl = f"{base_lbl} (API bulunamadı)" if missing else base_lbl
+            tts_providers.append((disp_lbl, code))
+            tts_missing_flags.append(missing)
+
         cur_prov = self.config.get("tts_provider", "edge_tts")
         prov_map = {name: val for name, val in tts_providers}
         inv_prov_map = {val: name for name, val in tts_providers}
@@ -3469,13 +3974,32 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         cb_prov = WCombo(
             prov_sel_row, textvariable=prov_var,
             values=[name for name, _ in tts_providers],
-            state="readonly", width=36
+            state="readonly", width=40
         )
         cb_prov.pack(side=tk.LEFT, padx=8)
 
+        def _colorize_tts_combo():
+            sel_code = prov_map.get(prov_var.get(), "edge_tts")
+            sel_missing = False
+            for (_, code, _), is_m in zip(tts_provider_defs, tts_missing_flags):
+                if code == sel_code:
+                    sel_missing = is_m
+                    break
+            cb_prov.configure(text_color=t["danger"] if sel_missing else t["text_primary"])
+            menu = getattr(cb_prov, "_dropdown_menu", None)
+            if menu is not None:
+                for idx, is_m in enumerate(tts_missing_flags):
+                    try:
+                        menu.entryconfigure(idx, foreground=t["danger"] if is_m else t["text_primary"])
+                    except Exception:
+                        pass
+
+        _colorize_tts_combo()
+        cb_prov.bind("<<ComboboxSelected>>", lambda _e=None: _colorize_tts_combo())
+
         # Dynamic Provider Detail Frames
         edge_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
-        tk.Label(edge_box, text="✅ Edge-TTS: Tamamen ücretsiz, sıfır kurulum gerektirir. Kadın: Emel, Erkek: Ahmet.", bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(padx=10, pady=6)
+        tk.Label(edge_box, text="Edge-TTS: Anahtar ve ek kurulum gerektirmez (Web servisi). Kadın: Emel, Erkek: Ahmet.", bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(padx=10, pady=6)
 
         piper_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         tk.Label(piper_box, text="✅ Piper TTS: 100% Yerel ve Çevrimdışı. Erkek: Fahrettin, Kadın: DFKI.", bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(padx=10, pady=6)
@@ -3509,17 +4033,18 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             btn_k_dl.config(state="disabled", text="İndiriliyor...")
             def _worker():
                 ok, err = self.tts.download_kokoro_model()
-                modal.after(0, refresh_kokoro_ui)
+                if modal.winfo_exists():
+                    modal.after(0, lambda: modal.winfo_exists() and refresh_kokoro_ui())
             import threading
             threading.Thread(target=_worker, daemon=True).start()
         btn_k_dl.config(command=start_kokoro_download)
 
         gtts_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
-        tk.Label(gtts_box, text="✅ Google Çeviri TTS: Limitsiz ücretsiz bulut seslendirmesi.", bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(padx=10, pady=6)
+        tk.Label(gtts_box, text="Google Çeviri TTS: Anahtar gerektirmeyen web seslendirmesi (sağlayıcı limitlerine tabi).", bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(padx=10, pady=6)
 
         g_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         tk.Label(g_box, text="Google Cloud API Anahtarı:", bg=t["bg_card_sub"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=8, pady=(4, 2))
-        google_entry, _ = make_secret_entry(g_box, self.config.get("google_tts_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2)
+        google_entry, _ = make_secret_entry(g_box, self.config.get("google_tts_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2, test_fn=_test_google_tts_key)
         g_fem_map = {lbl: vid for lbl, vid in GOOGLE_FEMALE_VOICES}
         inv_g_fem = {vid: lbl for lbl, vid in GOOGLE_FEMALE_VOICES}
         cur_g_fem = self.config.get("google_voice_female", "tr-TR-Chirp3-HD-Aoede")
@@ -3531,7 +4056,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
         e_box = tk.Frame(card_tts_sel, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         tk.Label(e_box, text="ElevenLabs API Anahtarı (xi-api-key):", bg=t["bg_card_sub"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=8, pady=(4, 2))
-        eleven_entry, _ = make_secret_entry(e_box, self.config.get("elevenlabs_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2)
+        eleven_entry, _ = make_secret_entry(e_box, self.config.get("elevenlabs_key", ""), t["bg_card_sub"], font=("Segoe UI", 9), padx=8, pady=2, test_fn=_test_eleven_key)
         eleven_models = [
             ("Turbo v2.5 (0.5x Kredi - Hızlı & Ekonomik)", "eleven_turbo_v2_5"),
             ("Flash v2.5 (0.5x Kredi - Ultra Hızlı ~75ms)", "eleven_flash_v2_5")
@@ -3603,7 +4128,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         cb_rate.pack(side=tk.LEFT, padx=8)
 
         # Dinamik Hız Adaptasyonu (Altyazı temposuna göre hızı otomatik ayarlar)
-        adaptive_speed_var = tk.BooleanVar(value=self.config.get("adaptive_dubbing_speed", True))
+        adaptive_speed_var = tk.BooleanVar(value=self.config.get("adaptive_dubbing_speed", False))
         chk_adaptive = tk.Checkbutton(
             card_tts_extra,
             text="⚡ Dinamik Hız Adaptasyonu (Film & Video Altyazı Senkronu)",
@@ -3623,7 +4148,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         ).pack(anchor=tk.W, padx=14, pady=(0, 4))
 
         # Kesintisiz Sıralı Dublaj (Film & Dizi Modu - Replikleri yarıda kesmez, peş peşe tamamlar)
-        dubbing_queue_var = tk.BooleanVar(value=self.config.get("dubbing_queue_mode", True))
+        dubbing_queue_var = tk.BooleanVar(value=self.config.get("dubbing_queue_mode", False))
         chk_queue = tk.Checkbutton(
             card_tts_extra,
             text="🎬 Kesintisiz Sıralı Dublaj (Film & Dizi Modu — Replikleri Yarıda Kesmez)",
@@ -3692,18 +4217,18 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         gem_ocr_card = tk.Frame(card_ocr, bg=t["bg_card_sub"], bd=1, relief=tk.SOLID)
         gem_ocr_card.pack(fill=tk.X, padx=8, pady=(4, 4), ipady=3)
         tk.Radiobutton(
-            gem_ocr_card, text="🖼  Gemini Vision (Önerilen • İngilizce, Korece, Japonca Tüm Diller • ÜCRETSİZ)",
+            gem_ocr_card, text="🖼  Gemini Vision (Önerilen • İngilizce, Korece, Japonca Tüm Diller)",
             variable=ocr_mode_var, value="gemini",
             bg=t["bg_card_sub"], fg=t["accent"], selectcolor=t["bg_input"],
             activebackground=t["bg_card_sub"], activeforeground=t["accent"],
-            font=("Segoe UI", 9, "bold")
+            font=("Segoe UI", 10, "bold")
         ).pack(anchor=tk.W, padx=8, pady=(2, 1))
         tk.Label(
             gem_ocr_card,
-            text="• İngilizce, Korece (Manhwa), Japonca tüm dillerde balonları mükemmel bulur.\n"
-                 "• Konuşma akışını ve sahne bağlamını anlar, akıcı doğal Türkçe çevirir.\n"
-                 "• %100 ÜCRETSİZ: Google AI Studio ile günde 1.500 sayfa / 0 TL.",
-            bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 8), justify=tk.LEFT
+            text="• İngilizce, Korece (Manhwa) ve Japonca dillerinde balonları tespit eder.\n"
+                 "• Konuşma akışını ve sahne bağlamını koruyarak doğal Türkçeye çevirir.\n"
+                 "• Google AI Studio API anahtarı ile çalışır (kota ve limitler sağlayıcıya bağlıdır).",
+            bg=t["bg_card_sub"], fg=t["text_secondary"], font=("Segoe UI", 9), justify=tk.LEFT
         ).pack(anchor=tk.W, padx=24, pady=(0, 4))
 
         # Manga OCR Card
@@ -3853,7 +4378,10 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         tk.Radiobutton(card_sub, text="🗂️ Modern Kart (Hafif yarı saydam kutu)", variable=style_var, value="card", bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=10, pady=1)
 
         shadow_var = tk.BooleanVar(value=self.config.get("subtitle_bg_shadow", False))
-        tk.Checkbutton(card_sub, text="⬛ Koyu gölge / karartma şeridi (Parlak sahneler için)", variable=shadow_var, bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=10, pady=(2, 4))
+        tk.Checkbutton(card_sub, text="⬛ Koyu gölge / karartma şeridi (Parlak sahneler için)", variable=shadow_var, bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=10, pady=(2, 2))
+
+        sub_lock_var = tk.BooleanVar(value=self.config.get("subtitle_locked", False))
+        tk.Checkbutton(card_sub, text="🔒 Altyazıyı kilitle (tıklama geçirgen — oyun/video üstünde kaymaz)", variable=sub_lock_var, bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=10, pady=(0, 4))
 
         sub_opt_row = tk.Frame(card_sub, bg=t["bg_card"])
         sub_opt_row.pack(fill=tk.X, padx=10, pady=4)
@@ -3887,6 +4415,31 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
         auto_prof_var = tk.BooleanVar(value=self.config.get("auto_game_profile", False))
         tk.Checkbutton(card_sys, text="🎮 Otomatik Oyun Dublaj Profili Oluştur (Pencere Değişince)", variable=auto_prof_var, bg=t["bg_card"], fg=t["text_primary"], selectcolor=t["bg_input"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=10, pady=(2, 6))
+
+        # Kısayol Tuşları Kartı
+        card_hk = WCard(
+            sc_ui, text=" ⌨️ Kısayol Tuşları ",
+            bg=t["bg_card"], fg=t["accent"], font=("Segoe UI", 10, "bold"),
+            bd=1, relief=tk.SOLID
+        )
+        card_hk.pack(fill=tk.X, pady=(0, 8), ipady=4)
+
+        hk_choices = ["f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "insert", "home", "end", "page up", "page down"]
+        hk_lock_var = tk.StringVar(value=self.config.get("hotkey_lock_window", "f7"))
+        hk_sel_var = tk.StringVar(value=self.config.get("hotkey_select", "f8"))
+        hk_bub_var = tk.StringVar(value=self.config.get("hotkey_bubble", "f9"))
+        hk_hist_var = tk.StringVar(value=self.config.get("hotkey_history", "f10"))
+
+        for lbl_txt, var_obj in (
+            ("Pencere Kilitle:", hk_lock_var),
+            ("Bölge Seç:", hk_sel_var),
+            ("Sayfa Çevirisi:", hk_bub_var),
+            ("Konuşma Geçmişi:", hk_hist_var),
+        ):
+            r_hk = tk.Frame(card_hk, bg=t["bg_card"])
+            r_hk.pack(fill=tk.X, padx=10, pady=3)
+            tk.Label(r_hk, text=lbl_txt, bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold"), width=18, anchor=tk.W).pack(side=tk.LEFT)
+            WCombo(r_hk, textvariable=var_obj, values=hk_choices, state="readonly", width=16).pack(side=tk.LEFT, padx=8)
 
         # Save Button in Bottom Bar
         def save_and_close():
@@ -3930,6 +4483,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             self.config["subtitle_style"] = style_var.get()
             self.config["subtitle_color"] = color_var.get()
             self.config["subtitle_bg_shadow"] = shadow_var.get()
+            self.config["subtitle_locked"] = sub_lock_var.get()
             chosen_rate = rate_map.get(rate_var.get(), "+15%")
             self.config["tts_rate"] = chosen_rate
             self.config["adaptive_dubbing_speed"] = adaptive_speed_var.get()
@@ -3944,8 +4498,24 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             self.config["show_original"] = show_orig_var.get()
             self.config["dynamic_subtitle_color"] = dyn_color_var.get()
             self.config["auto_game_profile"] = auto_prof_var.get()
+            self.config["hotkey_lock_window"] = hk_lock_var.get().strip().lower() or "f7"
+            self.config["hotkey_select"] = hk_sel_var.get().strip().lower() or "f8"
+            self.config["hotkey_bubble"] = hk_bub_var.get().strip().lower() or "f9"
+            self.config["hotkey_history"] = hk_hist_var.get().strip().lower() or "f10"
+
+            parsed_glossary = {}
+            for raw_line in glossary_text.get("1.0", tk.END).splitlines():
+                if "=" in raw_line:
+                    src_k, tgt_v = raw_line.split("=", 1)
+                    src_k, tgt_v = src_k.strip(), tgt_v.strip()
+                    if src_k and tgt_v:
+                        parsed_glossary[src_k] = tgt_v
+            self.config["glossary"] = parsed_glossary
 
             save_config(self.config)
+
+            self.translator.set_glossary(parsed_glossary)
+            self.setup_hotkeys()
 
             self.translator.set_api_key(self.config["gemini_api_key"])
             self.translator.set_gemini_model(self.config["gemini_model"])
@@ -3960,6 +4530,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
 
             self.overlay.set_style(self.config["subtitle_style"], self.config["subtitle_color"])
             self.overlay.set_bg_shadow(self.config["subtitle_bg_shadow"])
+            self.overlay.set_locked(self.config["subtitle_locked"])
             self.overlay.set_font_size(self.config["font_size"])
             if hasattr(self, "lbl_font_size"):
                 self.lbl_font_size.config(text=f"{self.config['font_size']}px")
@@ -3969,6 +4540,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
             self.update_dubbing_info_bar()
             prov_display = self.tts.get_provider_title()
             acc_title = ACCENT_PALETTES.get(self.config['accent_color'], {}).get('title', self.config['accent_color'])
+            self._refresh_engine_selector()
             self.log(f"⚙ Ayarlar güncellendi. Tema: {self.config['theme'].upper()} | Vurgu: {acc_title} | TTS: {prov_display}")
 
         # =========================================================================
@@ -3984,7 +4556,7 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         tk.Label(card_app_info, text=f"Sürüm: v{APP_VERSION} (Stabil)", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9, "bold")).pack(anchor=tk.W, padx=12, pady=(4, 2))
         tk.Label(card_app_info, text="Geliştirici: Vunera", bg=t["bg_card"], fg=t["text_primary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
         tk.Label(card_app_info, text="Telif Hakkı: © 2026 Vunera. Tüm hakları saklıdır.", bg=t["bg_card"], fg=t["text_secondary"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=1)
-        tk.Label(card_app_info, text="Açıklama: Windows için görsel alan & canlı ekran çevirmeni, yapay zeka dublaj asistanı.", bg=t["bg_card"], fg=t["text_muted"], font=("Segoe UI", 8)).pack(anchor=tk.W, padx=12, pady=(1, 4))
+        tk.Label(card_app_info, text="Açıklama: Windows için görsel alan & canlı ekran çevirmeni, yapay zeka dublaj asistanı.", bg=t["bg_card"], fg=t["text_muted"], font=("Segoe UI", 9)).pack(anchor=tk.W, padx=12, pady=(1, 4))
 
         card_lic = WCard(
             sc_about, text=" 📜 Lisans Modeli ve Kullanım Hakları (EULA) ",
@@ -4001,19 +4573,23 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         row_lic_btns = tk.Frame(card_lic, bg=t["bg_card"])
         row_lic_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
 
-        WButton(
-            row_lic_btns, text="📜 EULA Sözleşmesini Oku",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9, "bold"),
-            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+        btn_eula = WButton(
+            row_lic_btns, text="EULA Sözleşmesini Oku",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 11, "bold"),
+            bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
             command=lambda: self._show_eula_modal(modal)
-        ).pack(side=tk.LEFT, padx=(0, 8))
+        )
+        btn_eula.configure(height=34)
+        btn_eula.pack(side=tk.LEFT, padx=(0, 8))
 
-        WButton(
-            row_lic_btns, text="📦 3. Taraf Lisansları",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
-            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+        btn_tp = WButton(
+            row_lic_btns, text="3. Taraf Lisansları",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 11, "bold"),
+            bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
             command=lambda: self._show_third_party_modal(modal)
-        ).pack(side=tk.LEFT)
+        )
+        btn_tp.configure(height=34)
+        btn_tp.pack(side=tk.LEFT)
 
         card_priv = WCard(
             sc_about, text=" 🛡️ Gizlilik ve Ekran Güvenliği Yaklaşımı ",
@@ -4029,19 +4605,23 @@ Yazılım bünyesinde yararlanılan açık kaynak Python paketlerinin lisanslar�
         row_priv_btns = tk.Frame(card_priv, bg=t["bg_card"])
         row_priv_btns.pack(fill=tk.X, padx=12, pady=(8, 4))
 
-        WButton(
-            row_priv_btns, text="🛡️ Gizlilik Politikası (Web)",
-            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 9, "bold"),
-            bd=0, padx=12, pady=5, cursor="hand2",
+        btn_priv = WButton(
+            row_priv_btns, text="Gizlilik Politikası",
+            bg=t["accent"], fg=t["accent_fg"], font=("Segoe UI", 11, "bold"),
+            bd=0, padx=14, pady=5, cursor="hand2",
             command=lambda: webbrowser.open("https://www.vunera.info/ceviri/privacy")
-        ).pack(side=tk.LEFT, padx=(0, 8))
+        )
+        btn_priv.configure(height=34)
+        btn_priv.pack(side=tk.LEFT, padx=(0, 8))
 
-        WButton(
-            row_priv_btns, text="🌐 Resmi Web Sitesi",
-            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 9),
-            bd=1, relief=tk.SOLID, padx=10, pady=4, cursor="hand2",
+        btn_web = WButton(
+            row_priv_btns, text="Resmi Web Sitesi",
+            bg=t["btn_sec_bg"], fg=t["btn_sec_fg"], font=("Segoe UI", 11, "bold"),
+            bd=1, relief=tk.SOLID, padx=12, pady=4, cursor="hand2",
             command=lambda: webbrowser.open("https://www.vunera.info")
-        ).pack(side=tk.LEFT)
+        )
+        btn_web.configure(height=34)
+        btn_web.pack(side=tk.LEFT)
 
         btn_save = WButton(
             bottom_bar, text="Değişiklikleri Kaydet",

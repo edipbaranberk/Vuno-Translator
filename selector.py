@@ -1,4 +1,21 @@
+import ctypes
 import tkinter as tk
+
+
+def _virtual_screen_bounds(toplevel):
+    """Returns (virt_x, virt_y, virt_w, virt_h) spanning all monitors on Windows."""
+    try:
+        user32 = ctypes.windll.user32
+        vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+        vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+        vw = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+        vh = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+        if vw > 0 and vh > 0:
+            return vx, vy, vw, vh
+    except Exception:
+        pass
+    return 0, 0, toplevel.winfo_screenwidth(), toplevel.winfo_screenheight()
+
 
 class RegionSelector:
     """
@@ -20,21 +37,22 @@ class RegionSelector:
             return
 
         self.top = tk.Toplevel(self.parent)
-        self.top.attributes("-fullscreen", True)
+        self.virt_x, self.virt_y, virt_w, virt_h = _virtual_screen_bounds(self.top)
+        primary_w = self.top.winfo_screenwidth()
+
+        self.top.overrideredirect(True)
+        self.top.geometry(f"{virt_w}x{virt_h}+{self.virt_x}+{self.virt_y}")
         self.top.attributes("-alpha", 0.3)
         self.top.attributes("-topmost", True)
         self.top.config(cursor="cross")
-        self.top.overrideredirect(True)
 
-        screen_w = self.top.winfo_screenwidth()
-        screen_h = self.top.winfo_screenheight()
-
-        self.canvas = tk.Canvas(self.top, width=screen_w, height=screen_h, bg="#111111", highlightthickness=0)
+        self.canvas = tk.Canvas(self.top, width=virt_w, height=virt_h, bg="#111111", highlightthickness=0)
         self.canvas.pack(fill=tk.BOTH, expand=True)
 
-        # Instructions text on screen
+        # Instructions text centered on primary monitor
+        center_x = max(200, (-self.virt_x) + primary_w // 2)
         self.canvas.create_text(
-            screen_w // 2, 60,
+            center_x, max(60, (-self.virt_y) + 60),
             text="🎯 Çevirmek istediğiniz altyazı veya diyalog alanını fare ile kare içine alın (İptal için ESC)",
             fill="#FFFFFF",
             font=("Segoe UI", 16, "bold")
@@ -44,6 +62,7 @@ class RegionSelector:
         self.top.bind("<B1-Motion>", self.on_drag)
         self.top.bind("<ButtonRelease-1>", self.on_release)
         self.top.bind("<Escape>", lambda e: self.close())
+        self.top.focus_force()
 
     def on_press(self, event):
         self.start_x = event.x
@@ -82,9 +101,11 @@ class RegionSelector:
         self.close()
 
         if w > 20 and h > 15:
-            # Valid region
+            # Convert canvas coordinates to virtual desktop screen coordinates
+            sx = x1 + getattr(self, "virt_x", 0)
+            sy = y1 + getattr(self, "virt_y", 0)
             if self.on_selected_callback:
-                self.on_selected_callback(x1, y1, w, h)
+                self.on_selected_callback(sx, sy, w, h)
 
     def close(self):
         if self.top:
@@ -107,20 +128,21 @@ class WindowSelector:
             return
 
         self.top = tk.Toplevel(self.parent)
-        self.top.attributes("-fullscreen", True)
+        virt_x, virt_y, virt_w, virt_h = _virtual_screen_bounds(self.top)
+        primary_w = self.top.winfo_screenwidth()
+
+        self.top.overrideredirect(True)
+        self.top.geometry(f"{virt_w}x{virt_h}+{virt_x}+{virt_y}")
         self.top.attributes("-alpha", 0.25)
         self.top.attributes("-topmost", True)
         self.top.config(cursor="hand2")
-        self.top.overrideredirect(True)
 
-        screen_w = self.top.winfo_screenwidth()
-        screen_h = self.top.winfo_screenheight()
-
-        canvas = tk.Canvas(self.top, width=screen_w, height=screen_h, bg="#000000", highlightthickness=0)
+        canvas = tk.Canvas(self.top, width=virt_w, height=virt_h, bg="#000000", highlightthickness=0)
         canvas.pack(fill=tk.BOTH, expand=True)
 
+        center_x = max(200, (-virt_x) + primary_w // 2)
         canvas.create_text(
-            screen_w // 2, 70,
+            center_x, max(70, (-virt_y) + 70),
             text="🧲 Kilitlemek istediğiniz oyun veya video penceresine tıklayın (İptal için ESC)",
             fill="#00E5FF",
             font=("Segoe UI", 16, "bold")
@@ -134,6 +156,7 @@ class WindowSelector:
 
         self.top.bind("<ButtonRelease-1>", on_click)
         self.top.bind("<Escape>", lambda e: self.close())
+        self.top.focus_force()
 
     def close(self):
         if self.top:

@@ -1,8 +1,8 @@
 {
-    "version":  "1.0.8",
-    "url":  "https://pub-2579a8d7f18148d39d5d10db5046ddfe.r2.dev/vuno-translator/VunoCeviri-Setup-1.0.8.exe",
-    "sha256":  "83d30203045d812f1a81bad6fc44247b80ff6356ec9712ab68215927ba8e729d",
-    "size":  148357652,
-    "notes":  "Performans ve görsel ayarlar yapildi.",
+    "version":  "1.0.9",
+    "url":  "https://pub-2579a8d7f18148d39d5d10db5046ddfe.r2.dev/vuno-translator/VunoCeviri-Setup-1.0.9.exe",
+    "sha256":  "5796685b0a74743f05e800a91a7043b82cb838296a2632580f1fef1cd7bb6c2a",
+    "size":  148377175,
+    "notes":  "",
     "mandatory":  false
 }

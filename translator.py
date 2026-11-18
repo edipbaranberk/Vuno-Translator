@@ -143,6 +143,20 @@ SUPPORTED_LANGUAGES = {
     "ar": ("العربية", "ar-SA")
 }
 
+SOURCE_OCR_LANGUAGES = {
+    "en": ("İngilizce", "en-US"),
+    "zh-Hans": ("Çince (Basit)", "zh-CN"),
+    "zh-Hant": ("Çince (Geleneksel)", "zh-TW"),
+    "ja": ("Japonca", "ja-JP"),
+    "ko": ("Korece", "ko-KR"),
+    "ru": ("Rusça", "ru-RU"),
+    "de": ("Almanca", "de-DE"),
+    "fr": ("Fransızca", "fr-FR"),
+    "es": ("İspanyolca", "es-ES"),
+    "ar": ("Arapça", "ar-SA"),
+    "tr": ("Türkçe", "tr-TR"),
+}
+
 class BingWebTranslator:
     def __init__(self):
         self.session = requests.Session()
@@ -301,7 +315,56 @@ class TranslationManager:
         self.last_fallback_note = ""
         self.translation_cache = OrderedDict()
         self.ocr_mode = "gemini"  # "gemini" or "manga_ocr"
+        self.source_lang = "en"
+        self.glossary = {}
+        self._recent_context = []
         self._init_mymemory()
+
+    def set_source_lang(self, lang_code):
+        self.source_lang = lang_code if lang_code in SOURCE_OCR_LANGUAGES else "en"
+
+    def clear_context(self):
+        self._recent_context = []
+
+    def _detect_mymemory_source(self, text):
+        if re.search(r'[\uac00-\ud7af]', text):
+            return "ko-KR"
+        if re.search(r'[\u3040-\u30ff]', text):
+            return "ja-JP"
+        if re.search(r'[\u4e00-\u9fff]', text):
+            if self.source_lang == "ja":
+                return "ja-JP"
+            if self.source_lang == "zh-Hant":
+                return "zh-TW"
+            return "zh-CN"
+        if re.search(r'[\u0400-\u04ff]', text):
+            return "ru-RU"
+        if re.search(r'[\u0600-\u06ff]', text):
+            return "ar-SA"
+        return SOURCE_OCR_LANGUAGES.get(self.source_lang, ("İngilizce", "en-US"))[1]
+
+    def set_glossary(self, mapping):
+        if not isinstance(mapping, dict):
+            self.glossary = {}
+            return
+        cleaned = {}
+        for k, v in mapping.items():
+            ks = str(k).strip()
+            vs = str(v).strip()
+            if ks and vs:
+                cleaned[ks] = vs
+        self.glossary = cleaned
+
+    def _apply_glossary_post(self, text):
+        if not text or not getattr(self, "glossary", None):
+            return text
+        out = text
+        # Longer keys first so multi-word terms match before single words
+        for src in sorted(self.glossary.keys(), key=len, reverse=True):
+            tgt = self.glossary[src]
+            pattern = r'\b' + re.escape(src) + r'\b' if re.match(r'^[\w\s]+$', src) else re.escape(src)
+            out = re.sub(pattern, lambda _m, rep=tgt: rep, out, flags=re.IGNORECASE)
+        return out
 
     def set_groq_config(self, api_key, model="openai/gpt-oss-120b"):
         self.groq_api_key = api_key.strip()
@@ -395,10 +458,16 @@ class TranslationManager:
 
         # Cache check for rollback / repeated lines (zero API latency & zero rate limit)
         norm_key = re.sub(r"[\s\.\,\:\;\-\_\'\"\`\~\!\?\[\]\(\)]+", "", text).strip().lower()
-        cache_key = (norm_key, self.target_lang, self.engine, self.adult_mode, getattr(self, "groq_model", ""))
+        glossary_sig = tuple(sorted(getattr(self, "glossary", {}).items()))
+        cache_key = (norm_key, self.target_lang, self.engine, self.adult_mode, getattr(self, "groq_model", ""), glossary_sig)
         if cache_key in self.translation_cache:
             self.translation_cache.move_to_end(cache_key)
             return self.translation_cache[cache_key]
+
+        glossary_hint = ""
+        if getattr(self, "glossary", None):
+            pairs = "; ".join(f"{k} -> {v}" for k, v in list(self.glossary.items())[:40])
+            glossary_hint = f"\nÖZEL SÖZLÜK (bu terimleri kesinlikle bu karşılıklarla çevir): {pairs}\n"
 
         # 1. Gemini Mode (Flash Lite or Flash)
         if self.engine in ("gemini_lite", "gemini"):
@@ -417,9 +486,10 @@ class TranslationManager:
                 if self.adult_mode:
                     sys_inst = (
                         f"Sen profesyonel bir oyun ve görsel roman (Ren'Py / Visual Novel) yerelleştirme motorusun.\n"
+                        f"{glossary_hint}"
                         f"KESİN KURALLAR:\n"
                         f"1. KESİNLİKLE bir yapay zeka asistanı gibi sohbet etme, selamlama veya açıklama yapma!\n"
-                        f"2. Kullanıcı metnini SADECE {target_name} diline çevir. OCR kaynaklı harf ve kelime bozulmalarını (örneğin 'Su an Wor-' yerine 'Susan: Wore...') bağlamdan akıllıca onar.\n"
+                        f"2. Kullanıcı metnini SADECE {target_name} diline çevir. OCR kaynaklı harf, karakter ve sembol bozulmalarını (örneğin '@', '7', eksik harf/karakter) bağlamdan akıllıca onar.\n"
                         f"3. 18+ yetişkin ifadelerini, arzuyu, açık konuşmaları ve küfürleri ASLA sansürleme veya yumuşatma.\n"
                         f"4. Karakter adı varsa ('Gareth: ...' veya 'Susan: ...') koru.\n"
                         f"5. Çevirinin EN BAŞINA konuşmacının veya cümlenin odağındaki cinsiyet etiketini koy:\n"
@@ -452,47 +522,55 @@ class TranslationManager:
                 if safety:
                     config_kwargs["safety_settings"] = safety
 
-                prompt_text = f"Oyun Metni:\n{text}\n\n{target_name} Çevirisi:"
+                ctx_block = ""
+                if self._recent_context:
+                    ctx_lines = "\n".join(f"- {o} => {t}" for o, t in self._recent_context[-2:])
+                    ctx_block = f"Önceki diyalog bağlamı (OCR hatası varsa buradan düzelt):\n{ctx_lines}\n\n"
+                prompt_text = f"{ctx_block}Oyun Metni:\n{text}\n\n{target_name} Çevirisi:"
                 response = self.client.models.generate_content(
                     model=model_name,
                     contents=prompt_text,
                     config=types.GenerateContentConfig(**config_kwargs)
                 )
                 res = response.text.strip() if response.text else self._translate_mymemory(text)
+                res = self._apply_glossary_post(res)
+                self._recent_context.append((text, res))
+                if len(self._recent_context) > 3:
+                    self._recent_context = self._recent_context[-3:]
                 self._remember_translation(cache_key, res)
                 return res
             except Exception as e:
                 print(f"[Gemini Error]: {e}")
-                res = self._translate_mymemory(text) + f" (⚠️ Gemini: {str(e)[:30]}... Ücretsiz çevrildi)"
+                res = self._apply_glossary_post(self._translate_mymemory(text)) + f" (⚠️ Gemini: {str(e)[:30]}... Ücretsiz çevrildi)"
                 self._remember_translation(cache_key, res)
                 return res
 
         # 2. Groq Cloud Mode (Ultra Fast LPU)
         elif self.engine == "groq":
-            res = self._translate_groq(text)
+            res = self._apply_glossary_post(self._translate_groq(text))
             self._remember_translation(cache_key, res)
             return res
 
         # 3. DeepL Mode
         elif self.engine == "deepl":
-            res = self._translate_deepl(text)
+            res = self._apply_glossary_post(self._translate_deepl(text))
             self._remember_translation(cache_key, res)
             return res
 
         # 4. Microsoft Azure Translator Mode
         elif self.engine == "azure":
-            res = self._translate_azure(text)
+            res = self._apply_glossary_post(self._translate_azure(text))
             self._remember_translation(cache_key, res)
             return res
 
         # 5. Microsoft Bing Web Mode (Ücretsiz & Anahtarsız)
         elif self.engine == "bing":
-            res = self._translate_bing(text)
+            res = self._apply_glossary_post(self._translate_bing(text))
             self._remember_translation(cache_key, res)
             return res
 
         # 6. MyMemory Fallback
-        res = self._translate_mymemory(text)
+        res = self._apply_glossary_post(self._translate_mymemory(text))
         self._remember_translation(cache_key, res)
         return res
 
@@ -537,12 +615,17 @@ class TranslationManager:
             return self._translate_mymemory(text) + " (⚠️ Groq API Key girilmedi, ücretsiz çevrildi)"
 
         target_name = self.get_target_lang_display()
+        glossary_hint = ""
+        if getattr(self, "glossary", None):
+            pairs = "; ".join(f"{k} -> {v}" for k, v in list(self.glossary.items())[:40])
+            glossary_hint = f"\nÖZEL SÖZLÜK (bu terimleri kesinlikle bu karşılıklarla çevir): {pairs}\n"
         if self.adult_mode:
             sys_inst = (
                 f"Sen profesyonel bir oyun ve görsel roman (Ren'Py / Visual Novel) yerelleştirme motorusun.\n"
+                f"{glossary_hint}"
                 f"KESİN KURALLAR:\n"
                 f"1. KESİNLİKLE bir yapay zeka asistanı gibi sohbet etme, selamlama veya açıklama yapma!\n"
-                f"2. Kullanıcı metnini SADECE {target_name} diline çevir. OCR kaynaklı harf ve kelime bozulmalarını bağlamdan akıllıca onar.\n"
+                f"2. Kullanıcı metnini SADECE {target_name} diline çevir. OCR kaynaklı harf, karakter ve sembol bozulmalarını (örneğin '@', '7', eksik karakter) bağlamdan akıllıca onar.\n"
                 f"3. 18+ yetişkin ifadelerini, arzuyu, açık konuşmaları ve küfürleri ASLA sansürleme veya yumuşatma.\n"
                 f"4. Karakter adı varsa ('Gareth: ...' veya 'Susan: ...' veya 'Jo: ...') koru.\n"
                 f"5. Çevirinin EN BAŞINA konuşmacının veya cümlenin odağındaki cinsiyet etiketini koy:\n"
@@ -588,13 +671,18 @@ class TranslationManager:
                 seen.add(m)
                 models_to_try.append(m)
 
+        ctx_block = ""
+        if self._recent_context:
+            ctx_lines = "\n".join(f"- {o} => {t}" for o, t in self._recent_context[-2:])
+            ctx_block = f"Önceki diyalog bağlamı (OCR hatası varsa buradan düzelt):\n{ctx_lines}\n\n"
+
         last_err = ""
         for model in models_to_try:
             payload = {
                 "model": model,
                 "messages": [
                     {"role": "system", "content": sys_inst},
-                    {"role": "user", "content": f"Oyun Metni:\n{text}\n\n{target_name} Çevirisi:"}
+                    {"role": "user", "content": f"{ctx_block}Oyun Metni:\n{text}\n\n{target_name} Çevirisi:"}
                 ],
                 "temperature": 0.1,
                 "max_tokens": 1024
@@ -603,7 +691,12 @@ class TranslationManager:
                 resp = requests.post(url, headers=headers, json=payload, timeout=8)
                 if resp.status_code == 200:
                     data = resp.json()
-                    res = data["choices"][0]["message"]["content"].strip()
+                    raw_content = data["choices"][0]["message"].get("content") or ""
+                    # Strip <think>...</think> reasoning blocks if model outputs them
+                    res = re.sub(r"<think>.*?</think>", "", raw_content, flags=re.DOTALL).strip()
+                    if not res:
+                        last_err = f"[Groq {model}]: Boş yanıt döndü"
+                        continue
                     if model != self.groq_model:
                         self.groq_model = model
                         try:
@@ -613,8 +706,12 @@ class TranslationManager:
                             save_config(cfg)
                         except Exception:
                             pass
+                    self._recent_context.append((text, res))
+                    if len(self._recent_context) > 3:
+                        self._recent_context = self._recent_context[-3:]
                     return res
-                elif resp.status_code == 404 or "model_not_found" in resp.text:
+                elif resp.status_code in (400, 404) or "model_not_found" in resp.text or "decommissioned" in resp.text:
+                    last_err = f"[Groq {resp.status_code}]: {resp.text[:80]}"
                     continue
                 else:
                     err_msg = resp.text[:60]
@@ -1054,8 +1151,13 @@ class TranslationManager:
         import html
         import re
 
-
         try:
+            src_code = self._detect_mymemory_source(text)
+            target_code = SUPPORTED_LANGUAGES.get(self.target_lang, ("Türkçe", "tr-TR"))[1]
+            translator_obj = self.mymemory
+            if getattr(self.mymemory, "source", "en-US") != src_code:
+                translator_obj = MyMemoryTranslator(source=src_code, target=target_code)
+
             # 1. Speaker Isolation: Don't let MyMemory mangle character names
             spk_match = re.match(r"^(\[?[A-Za-zÇĞİÖŞÜçğıöşü0-9_\-\s\(\)\.]{2,35}\]?\s*[:：\-])\s*(.*)$", text, re.DOTALL)
             if spk_match:
@@ -1063,10 +1165,10 @@ class TranslationManager:
                 dialogue = spk_match.group(2).strip()
                 # Localize common tags like (thinking)
                 prefix = prefix.replace("(thinking)", "(düşüncesi)").replace("(whisper)", "(fısıltı)")
-                res = self.mymemory.translate(dialogue)
+                res = translator_obj.translate(dialogue)
                 res = f"{prefix} {res}"
             else:
-                res = self.mymemory.translate(text)
+                res = translator_obj.translate(text)
 
             if not res:
                 return text

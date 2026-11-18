@@ -18,10 +18,10 @@ try {
     $iconPath = Join-Path $ProjectRoot "assets\app_icon_ceviri.ico"
     $pngPath = Join-Path $ProjectRoot "assets\app_icon_ceviri.png"
     if (-not (Test-Path $iconPath)) { Fail "Simge yok: $iconPath" }
-    $collectAll = @("kokoro_onnx", "phonemizer", "language_tags", "csvw", "segments", "espeakng_loader", "customtkinter")
+    $collectAll = @("kokoro_onnx", "phonemizer", "language_tags", "csvw", "segments", "espeakng_loader", "customtkinter", "rapidocr_onnxruntime", "onnxruntime", "pyclipper", "shapely")
     $excludes = @(
         "manga_ocr", "torch", "torchvision", "torchaudio", "scipy", "sklearn",
-        "transformers", "cv2", "tensorboard", "matplotlib", "pandas", "IPython",
+        "transformers", "tensorboard", "matplotlib", "pandas", "IPython",
         "pytest", "numba", "llvmlite"
     )
     $pyArgs = @("--noconfirm", "--clean", "--windowed", "--name", "VunoCeviri", "main.py")

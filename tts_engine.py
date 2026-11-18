@@ -960,7 +960,10 @@ class TTSEngine:
                 "-filter:a", filter_chain,
                 temp_file
             ]
-            res = subprocess.run(cmd, capture_output=True, timeout=6)
+            run_kwargs = {"capture_output": True, "timeout": 6}
+            if os.name == "nt":
+                run_kwargs["creationflags"] = 0x08000000
+            res = subprocess.run(cmd, **run_kwargs)
             if res.returncode == 0 and os.path.exists(temp_file) and os.path.getsize(temp_file) > 100:
                 try:
                     if os.path.exists(raw_temp):
@@ -1093,6 +1096,9 @@ class TTSEngine:
                 resp = requests.post(url, headers=headers, json=payload, timeout=12)
             except Exception:
                 pass
+
+        if resp is None:
+            raise RuntimeError("ElevenLabs API bağlantı hatası (yanıt alınamadı)")
 
         if resp.status_code == 200 and resp.content:
             cost = 0

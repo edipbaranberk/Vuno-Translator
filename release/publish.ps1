@@ -77,13 +77,13 @@ if (-not $SkipBuild) {
         # bağımlılıkları çeker -> installer'ı GB'lara şişirmemek için dışlıyoruz.
         $excludes = @(
             "manga_ocr", "torch", "torchvision", "torchaudio", "scipy", "sklearn",
-            "transformers", "cv2", "tensorboard", "matplotlib", "pandas", "IPython",
+            "transformers", "tensorboard", "matplotlib", "pandas", "IPython",
             "pytest", "numba", "llvmlite"
         )
         $iconPath = Join-Path $ProjectRoot "assets\app_icon_ceviri.ico"
         if (-not (Test-Path $iconPath)) { Fail "Uygulama simgesi bulunamadı: $iconPath" }
-        # TTS zincirinin veri dosyaları: kokoro_onnx(config.json) -> phonemizer -> language_tags/csvw/segments + espeak-ng
-        $collectAll = @("kokoro_onnx", "phonemizer", "language_tags", "csvw", "segments", "espeakng_loader", "customtkinter")
+        # TTS ve dahili OCR veri dosyaları: kokoro_onnx + phonemizer + rapidocr_onnxruntime
+        $collectAll = @("kokoro_onnx", "phonemizer", "language_tags", "csvw", "segments", "espeakng_loader", "customtkinter", "rapidocr_onnxruntime", "onnxruntime", "pyclipper", "shapely")
         $pyArgs = @("--noconfirm", "--clean", "--windowed", "--name", "VunoCeviri", "main.py")
         foreach ($c in $collectAll) { $pyArgs += @("--collect-all", $c) }
         $pngPath = Join-Path $ProjectRoot "assets\app_icon_ceviri.png"

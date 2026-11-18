@@ -80,7 +80,7 @@ class CharacterVoiceModal:
 
     def get_theme(self):
         try:
-            from main import get_theme_dict
+            from ui_widgets import get_theme_dict
             theme_name = self.config.get("theme", "dark")
             accent_key = self.config.get("accent_color", "emerald")
             return get_theme_dict(theme_name, accent_key)
@@ -258,6 +258,13 @@ class CharacterVoiceModal:
 
         self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=4, pady=4)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        def _on_wheel(event):
+            if self.canvas and self.canvas.winfo_exists():
+                delta = -1 if event.delta > 0 else 1
+                self.canvas.yview_scroll(delta * 3, "units")
+
+        self.window.bind("<MouseWheel>", _on_wheel)
 
         self.row_widgets = {}
         self._populate_list()

@@ -4,10 +4,46 @@ import zlib
 import numpy as np
 from PIL import Image, ImageEnhance, ImageGrab, ImageOps, ImageDraw
 import mss
+try:
+    import onnxruntime  # noqa: F401 - must load before WinRT (winocr) to prevent DLL/COM clash
+except Exception:
+    pass
 import winocr
 
 # Sentinel: capture succeeded but pixels match the previous frame.
 UNCHANGED_FRAME = object()
+
+_RAPIDOCR_LOCK = threading.Lock()
+_RAPIDOCR_INSTANCE = None
+_WINOCR_LANG_CACHE = {}
+
+
+def _has_winocr_lang(lang):
+    if lang in _WINOCR_LANG_CACHE:
+        return _WINOCR_LANG_CACHE[lang]
+    try:
+        winocr.recognize_pil_sync(Image.new("RGB", (32, 32), (255, 255, 255)), lang)
+        _WINOCR_LANG_CACHE[lang] = True
+    except Exception:
+        _WINOCR_LANG_CACHE[lang] = False
+    return _WINOCR_LANG_CACHE[lang]
+
+
+def is_rapidocr_available():
+    import importlib.util
+    return importlib.util.find_spec("rapidocr_onnxruntime") is not None
+
+
+def _get_rapidocr():
+    global _RAPIDOCR_INSTANCE
+    if _RAPIDOCR_INSTANCE is not None:
+        return _RAPIDOCR_INSTANCE
+    with _RAPIDOCR_LOCK:
+        if _RAPIDOCR_INSTANCE is not None:
+            return _RAPIDOCR_INSTANCE
+        from rapidocr_onnxruntime import RapidOCR
+        _RAPIDOCR_INSTANCE = RapidOCR()
+        return _RAPIDOCR_INSTANCE
 
 _PLAYER_TIMECODE_RE = re.compile(
     r'\b\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?\s*(?:[\/\-\|\\]\s*\d{1,2}[\:\.]\d{2}(?:[\:\.]\d{2})?)?\b'
@@ -29,7 +65,8 @@ _SLASH_NOISE_RE = re.compile(r'[\/\\\|\_]+')
 _SPACE_RE = re.compile(r'\s+')
 _PURE_TIMECODE_RE = re.compile(r'^(?:[\d\:\.\-\s\/\\\|]+|If\.[^\s]*|\.?10|\.?15|\.?30)+$')
 _CLOCK_RE = re.compile(r'\d{1,2}[:\.]\d{2}')
-_LETTERS_RE = re.compile(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]')
+_LETTERS_RE = re.compile(r'[a-zA-ZçğıöşüÇĞİÖŞÜ\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff]')
+_CJK_RE = re.compile(r'[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]')
 
 class OCREngine:
     def __init__(self):
@@ -78,13 +115,13 @@ class OCREngine:
         self._last_frame_sig = sig
         return img
 
-    def capture_region(self, region, skip_unchanged=False):
+    def capture_region(self, region, skip_unchanged=False, add_nameplate_margin=True):
         x, y, w, h = region
         if w <= 10 or h <= 10:
             return None
         
-        # Add slight upward margin (up to 35px) to safely capture character nameplates if user selected tight dialogue
-        margin_top = min(35, int(y))
+        # Add slight upward margin (up to 35px) to safely capture character nameplates in visual novels
+        margin_top = min(35, int(y)) if add_nameplate_margin else 0
         grab_x = int(x)
         grab_y = max(0, int(y) - margin_top)
         grab_w = int(w)
@@ -257,9 +294,13 @@ class OCREngine:
 
         # Check against clean_video_player_ui_noise
         cleaned = cls.clean_video_player_ui_noise(t)
-        chars_only = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ0-9]', '', cleaned)
-        if len(chars_only) < 3:
-            return True
+        if _CJK_RE.search(cleaned):
+            if len(_CJK_RE.findall(cleaned)) < 1:
+                return True
+        else:
+            chars_only = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ\u0400-\u04ff\u0600-\u06ff0-9]', '', cleaned)
+            if len(chars_only) < 3:
+                return True
 
         # Known player control button labels
         lower = t.lower().strip(" .,!?:;'\"")
@@ -306,8 +347,9 @@ class OCREngine:
         if lang.startswith("tr"):
             text = self.fix_turkish_ocr_typos(text)
 
-        # Collapse multiple spaces
+        # Collapse multiple spaces and remove spurious spaces between CJK characters
         text = " ".join(text.split()).strip()
+        text = re.sub(r'(?<=[\u4e00-\u9fff\u3040-\u30ff])\s+(?=[\u4e00-\u9fff\u3040-\u30ff])', '', text)
 
         # 1. Strip leading seek / player buttons: e.g. ".10: ", "10: ", "10 ", ".10 "
         text = re.sub(r'^(?:[\[\(\{]?\s*(?:\.?10|\.?15|\.?30|[0-9]{1,2})\s*[\]\)\}]?\s*[:：\.\•\-\_\|]+\s*)+', '', text)
@@ -332,16 +374,21 @@ class OCREngine:
         text = re.sub(r'[—–―\-\:\;\,\.\s]+$', '', text)
 
         # 4. Reject strings with barely any alphabet letters (pure numbers, symbols, stray characters)
-        letters = re.findall(r'[a-zA-ZçğıöşüÇĞİÖŞÜ]', text)
-        if len(letters) < 3:
-            return ""
-
-        # Reject single-word OCR garbage fragments (e.g. 'fuony', 'itd', 'K', 'y,gry')
-        words = text.split()
-        if len(words) == 1:
-            w_clean = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ]+', '', words[0]).lower()
-            if len(w_clean) < 4 and w_clean not in {"yes", "no", "ok", "hi", "hey", "bye", "who", "why", "how", "what"}:
+        has_cjk = bool(_CJK_RE.search(text))
+        if has_cjk:
+            if len(_CJK_RE.findall(text)) < 1:
                 return ""
+        else:
+            letters = _LETTERS_RE.findall(text)
+            if len(letters) < 3:
+                return ""
+
+            # Reject single-word OCR garbage fragments (e.g. 'fuony', 'itd', 'K', 'y,gry')
+            words = text.split()
+            if len(words) == 1:
+                w_clean = re.sub(r'[^a-zA-ZçğıöşüÇĞİÖŞÜ\u0400-\u04ff\u0600-\u06ff]+', '', words[0]).lower()
+                if len(w_clean) < 4 and w_clean not in {"yes", "no", "ok", "hi", "hey", "bye", "who", "why", "how", "what"}:
+                    return ""
 
         # 5. Reject video player buttons / UI labels that might get captured
         lower_clean = text.lower().strip(" .,!?:;'\"")
@@ -396,25 +443,72 @@ class OCREngine:
 
         return text.strip()
 
+    def _extract_with_rapidocr(self, img):
+        """Fallback local ONNX OCR for CJK / multi-language text when Windows language pack is not installed."""
+        ocr = _get_rapidocr()
+        rgb = img.convert("RGB") if img.mode != "RGB" else img
+        w, h = rgb.size
+        if h < 60:
+            rgb = rgb.resize((w * 2, h * 2), Image.Resampling.BICUBIC)
+        rgb = ImageOps.expand(rgb, border=12, fill=(0, 0, 0))
+        res, _ = ocr(np.array(rgb), use_cls=False)
+        if not res:
+            return []
+        lines = []
+        for item in res:
+            if not item or len(item) < 2:
+                continue
+            txt = str(item[1]).strip()
+            # Collapse spaces inserted by OCR between CJK characters (e.g. '誰 要 便 當' -> '誰要便當')
+            txt = re.sub(r'(?<=[\u4e00-\u9fff\u3040-\u30ff])\s+(?=[\u4e00-\u9fff\u3040-\u30ff])', '', txt)
+            if not txt:
+                continue
+            try:
+                conf = float(item[2]) if len(item) >= 3 else 1.0
+                if conf < 0.45:
+                    continue
+            except Exception:
+                pass
+            lines.append({"text": txt})
+        return lines
+
     def extract_text(self, img, lang="en", is_dubbing=False):
         """
-        Extract text from PIL Image using Windows native OCR (Synchronous & fast).
+        Extract text from PIL Image using fast Windows native OCR (~45ms), with automatic RapidOCR (ONNX)
+        fallback ONLY when the requested Windows OCR language pack is not installed.
         """
         if img is None:
             return ""
 
-        prep = self.preprocess_for_ocr(img)
-
         try:
-            res = winocr.recognize_pil_sync(prep, lang)
-            if isinstance(res, dict):
-                lines_data = res.get("lines", [])
+            lines_data = []
+            used_rapidocr = False
+            has_winocr = _has_winocr_lang(lang)
+
+            if has_winocr:
+                # For CJK video subtitles, clean RGB preserves thin strokes much better than harsh grayscale contrast
+                ocr_img = img if lang in ("zh-Hans", "zh-Hant", "ja", "ko") else self.preprocess_for_ocr(img)
+                try:
+                    res = winocr.recognize_pil_sync(ocr_img, lang)
+                except Exception:
+                    res = None
+                if isinstance(res, dict):
+                    lines_data = res.get("lines", [])
+                elif res is not None:
+                    raw_fallback = getattr(res, "text", str(res)).strip()
+                    lines_data = [{"text": raw_fallback}] if raw_fallback else []
+            elif is_rapidocr_available():
+                lines_data = self._extract_with_rapidocr(img)
+                used_rapidocr = True
+
+            if isinstance(lines_data, list):
                 # Filter out any player control lines (timecode, seek buttons) from lines_data
                 valid_line_objs = [l for l in lines_data if l.get("text", "").strip() and not self.is_player_control_line(l.get("text", ""))]
+                sep = "" if (used_rapidocr and lang in ("zh-Hans", "zh-Hant", "ja")) else " "
                 if valid_line_objs and len(valid_line_objs) >= 2:
                     # In film/dizi dubbing mode, multiple lines are dialogue wraps or multi-speaker turns; NEVER insert colons!
-                    if is_dubbing:
-                        raw_text = " ".join([l.get("text", "").strip() for l in valid_line_objs])
+                    if is_dubbing or lang in ("zh-Hans", "zh-Hant", "ja", "ko"):
+                        raw_text = sep.join([l.get("text", "").strip() for l in valid_line_objs])
                     else:
                         # Visual novel character nameplate check: must be a proper name, not regular dialogue!
                         line1 = valid_line_objs[0].get("text", "").strip()
@@ -446,8 +540,6 @@ class OCREngine:
                     raw_text = valid_line_objs[0].get("text", "").strip()
                 else:
                     raw_text = ""
-            else:
-                raw_text = getattr(res, "text", str(res))
 
             # Clean up whitespace
             cleaned = " ".join(raw_text.split()).strip()

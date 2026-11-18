@@ -38,11 +38,13 @@ DEFAULT_CONFIG = {
     "font_size": 18,
     "overlay_alpha": 0.95,
     "show_original": False,
+    "source_lang": "en",  # "en", "zh-Hans", "zh-Hant", "ja", "ko", "ru", "de", "fr", "es", "ar", "tr"
     "target_lang": "tr",  # "tr", "en", "es", "de", "fr", "ru", "ja", "ko", "it", "pt", "ar"
     "adult_mode": True,  # 🔞 Sansürsüz 18+ Yetişkin Modu
     "subtitle_style": "cinema",  # "cinema" veya "card"
     "subtitle_color": "#FFE600",
     "subtitle_bg_shadow": False,  # Çok parlak sahneler için koyu gölge/karartma şeridi
+    "subtitle_locked": False,  # 🔒 Altyazıyı kilitle (fare tıklamasını alta geçirir)
     "tts_enabled": True,  # 🔊 Edge-TTS / Piper / Kokoro / gTTS / Google / ElevenLabs Sesli Okuma
     "tts_provider": "edge_tts",  # "edge_tts", "piper", "kokoro", "gtts", "google_chirp", "elevenlabs"
     "piper_voice_female": "piper_dfki",
@@ -59,8 +61,9 @@ DEFAULT_CONFIG = {
     "narrator_gender": "male",  # "male" (Erkek) veya "female" (Kadın)
     "tts_voice": "tr-TR-AhmetNeural",  # Varsayılan ses
     "tts_rate": "+15%",  # Konuşma hızı (+0% normal, +15% akıcı, +25% hızlı)
-    "adaptive_dubbing_speed": True,  # ⚡ Sahne/diyalog senkron temposuna göre hızı dinamik artır/azalt
-    "dubbing_queue_mode": True,  # 🎬 Film & Dizi Modu: Kesintisiz Sıralı Dublaj (Önceki repliği yarıda kesmez, sırayla tamamlar)
+    "adaptive_dubbing_speed": False,  # ⚡ Sahne/diyalog senkron temposuna göre hızı dinamik artır/azalt
+    "dubbing_queue_mode": False,  # 🎬 Film & Dizi Modu: Kesintisiz Sıralı Dublaj (Önceki repliği yarıda kesmez, sırayla tamamlar)
+    "always_on_top": True,  # 📌 Ana pencereyi diğer uygulamaların üstünde tut
     "tts_character_mode": False,  # 🎭 Karakter bazlı çoklu seslendirme (False = Film/Dizi tek sesli dublajı, True = Görsel roman/oyun modu)
     "dubbing_ocr_lang": "auto",  # 🌐 Dublaj Altyazı Dili: "auto" (Kokoro/İngilizce=en, Arnold/Türkçe=tr), "tr", "en"
     "character_voices": {
@@ -107,7 +110,9 @@ DEFAULT_CONFIG = {
     },
     "hotkey_select": "f8",
     "hotkey_lock_window": "f7",
-    "hotkey_history": "f10"
+    "hotkey_bubble": "f9",
+    "hotkey_history": "f10",
+    "glossary": {}
 }
 
 def load_config():

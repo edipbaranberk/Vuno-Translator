@@ -1,3 +1,4 @@
+import ctypes
 import tkinter as tk
 
 class SubtitleOverlay:
@@ -8,11 +9,12 @@ class SubtitleOverlay:
     """
     CHROMA_KEY = "#010101"
 
-    def __init__(self, master, style="cinema", font_size=18, text_color="#FFE600", on_close=None, on_font_change=None, bg_shadow=False):
+    def __init__(self, master, style="cinema", font_size=18, text_color="#FFE600", on_close=None, on_font_change=None, bg_shadow=False, locked=False):
         self.master = master
         self.on_close = on_close
         self.on_font_change = on_font_change
         self.bg_shadow = bg_shadow
+        self.locked = bool(locked)
         self.style = style
         self.font_size = font_size
         self.text_color = text_color
@@ -33,7 +35,31 @@ class SubtitleOverlay:
         self.is_visible = False
 
         self.setup_ui()
+        self._apply_clickthrough()
         self.hide()
+
+    def _apply_clickthrough(self):
+        """Windows üzerinde kilitliyken altyazıyı tıklama geçirgen (WS_EX_TRANSPARENT) yapar."""
+        try:
+            user32 = ctypes.windll.user32
+            self.window.update_idletasks()
+            inner_hwnd = self.window.winfo_id()
+            os_hwnd = user32.GetParent(inner_hwnd) or inner_hwnd
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            style = user32.GetWindowLongW(os_hwnd, GWL_EXSTYLE)
+            if self.locked:
+                style = style | WS_EX_LAYERED | WS_EX_TRANSPARENT
+            else:
+                style = style & ~WS_EX_TRANSPARENT
+            user32.SetWindowLongW(os_hwnd, GWL_EXSTYLE, style)
+        except Exception:
+            pass
+
+    def set_locked(self, locked):
+        self.locked = bool(locked)
+        self._apply_clickthrough()
 
     def set_bg_shadow(self, enabled):
         self.bg_shadow = enabled
@@ -43,6 +69,7 @@ class SubtitleOverlay:
         self.style = style
         self.text_color = text_color
         self.setup_ui()
+        self._apply_clickthrough()
         self.render_content()
 
     def _on_mousewheel(self, event):
@@ -126,10 +153,14 @@ class SubtitleOverlay:
                 w.bind("<MouseWheel>", self._on_mousewheel)
 
     def start_drag(self, event):
+        if self.locked:
+            return
         self._drag_data["x"] = event.x_root - self.window.winfo_x()
         self._drag_data["y"] = event.y_root - self.window.winfo_y()
 
     def do_drag(self, event):
+        if self.locked:
+            return
         x = event.x_root - self._drag_data["x"]
         y = event.y_root - self._drag_data["y"]
         self.window.geometry(f"+{x}+{y}")
@@ -150,6 +181,7 @@ class SubtitleOverlay:
         if not self.window.winfo_viewable():
             self.window.deiconify()
             self.window.attributes("-topmost", True)
+            self._apply_clickthrough()
 
     def clear(self):
         self.last_text = ""

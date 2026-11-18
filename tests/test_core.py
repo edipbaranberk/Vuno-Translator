@@ -38,6 +38,7 @@ class TestCoreModules(unittest.TestCase):
     def test_ocr_clean_dialogue_and_player_noise(self):
         ocr = OCREngine()
         self.assertTrue(ocr.is_player_control_line("01:23 / 12:45"))
+        self.assertFalse(ocr.is_player_control_line("誰要便當"))
         self.assertEqual(ocr.clean_dialogue_text("Mia: Mia: Hello there!"), "Mia: Hello there!")
         self.assertEqual(ocr.clean_dialogue_text("Play"), "")
 
@@ -57,6 +58,16 @@ class TestCoreModules(unittest.TestCase):
         self.assertEqual(len(tm.translation_cache), 400)
         self.assertNotIn(("k0", "tr", "none", True, ""), tm.translation_cache)
 
+        tm.set_glossary({"Guild": "Lonca", "Silverfall": "Silverfall"})
+        self.assertEqual(
+            tm._apply_glossary_post("Welcome to the guild in silverfall!"),
+            "Welcome to the Lonca in Silverfall!"
+        )
+        self.assertEqual(tm._detect_mymemory_source("誰要便當"), "zh-CN")
+        self.assertEqual(tm._detect_mymemory_source("おはようございます"), "ja-JP")
+        self.assertEqual(tm._detect_mymemory_source("안녕하세요"), "ko-KR")
+        self.assertEqual(tm._detect_mymemory_source("Привет мир"), "ru-RU")
+
         with patch.object(sys, "frozen", True, create=True):
             ok, msg = install_manga_ocr()
             self.assertFalse(ok)
@@ -66,6 +77,13 @@ class TestCoreModules(unittest.TestCase):
         self.assertTrue(updater.is_newer("1.0.9", "1.0.8"))
         self.assertFalse(updater.is_newer("1.0.8", "1.0.8"))
         self.assertTrue(updater.is_newer("v1.1.0", "1.0.9"))
+
+    def test_unicode_dialogue_comparison(self):
+        import main
+        self.assertEqual(main.VunoApp._clean_for_comparison("誰要便當!"), "誰要便當")
+        self.assertFalse(main.VunoApp._is_same_text("誰要便當", "我老公是不紅的搞笑藝人"))
+        self.assertTrue(main.VunoApp._is_same_text("誰要便當", "誰要便當。"))
+        self.assertFalse(main.VunoApp._is_same_text("Привет мир", "Добрый день"))
 
 
 if __name__ == "__main__":
