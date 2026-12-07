@@ -1,5 +1,7 @@
 # Vuno Çeviri
 
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-F5C842?style=flat-square)](LICENSE)
+
 Oyunlar, görsel romanlar ve videolardaki metinleri ekrandan algılayarak anlık olarak farklı dillere çeviren masaüstü çeviri aracı.
 
 Çevrilen metinleri ekranda altyazı olarak gösterir. İstersen karakterlere farklı yapay zekâ sesleri atayarak diyalogları Türkçe seslendirebilirsin.
@@ -65,11 +67,9 @@ python main.py
 
 ---
 
-## 📄 Lisans & Kullanım Koşulları
+## 📄 Lisans
 
-Vuno Çeviri, tescilli (kapalı kaynak) ve son kullanıcılar için tamamen **Ücretsiz (Freeware)** bir masaüstü yardımcı yazılımıdır.
-Yazılımın kaynak kodları, algoritmaları ve fikri mülkiyet hakları münhasıran Vunera'ya aittir.
+Bu proje **GNU General Public License v3.0 (GPL-3.0)** ile lisanslanmıştır. Ayrıntılar için [`LICENSE`](LICENSE) ve üçüncü taraf kütüphanelerin lisans bildirimleri için [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) dosyalarına göz atabilirsin.
 
 * Ekran yakalama ve OCR işlemleri yerel donanımınızda çalışır, görsel veya metin verileriniz sunuculara kaydedilmez.
 * Çevrilen oyunların ve görsel romanların fikri mülkiyeti kendi yapımcılarına aittir.
-* Detaylı kullanım koşulları, garanti reddi ve sorumluluk sınırlamaları için [`LICENSE`](LICENSE) ve üçüncü taraf kütüphanelerin lisans bildirimleri için [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md) dosyalarına göz atabilirsiniz.
